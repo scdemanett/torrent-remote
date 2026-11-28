@@ -69,6 +69,8 @@ export interface Backend {
     /** Returns the new number of blocklist entries */
     updateBlocklist: () => Promise<number>,
     getBandwidthGroups: () => Promise<BandwidthGroup[]>,
+    /** Names of the categories defined on the server, used or not */
+    getCategories: () => Promise<string[]>,
     setBandwidthGroup: (group: BandwidthGroup) => Promise<void>,
 }
 
@@ -85,6 +87,7 @@ export class ApiError extends Error { }
 export const NoCapabilities: Capabilities = {
     renamePaths: false,
     labels: false,
+    categories: false,
     labelsOnAdd: false,
     sequentialDownload: false,
     sequentialOnAdd: false,

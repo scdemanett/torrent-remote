@@ -142,6 +142,7 @@ export function torrentFromRaw(t: Raw): Torrent {
         errorText,
         downloadDir: ((t.save_path ?? "") as string).replaceAll("\\", "/"),
         labels: tagsFromRaw(t.tags),
+        category: t.category ?? "",
         magnetLink: t.magnet_uri ?? "",
         isPrivate: (t.private ?? t.isPrivate) === true,
 
@@ -518,6 +519,7 @@ export function capabilitiesFromRaw(apiVersion: string): Capabilities {
         renamePaths: true,
         // labels are qBittorrent's tags
         labels: true,
+        categories: true,
         labelsOnAdd: true,
         sequentialDownload: true,
         sequentialOnAdd: true,

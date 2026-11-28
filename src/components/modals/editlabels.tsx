@@ -22,7 +22,7 @@ import { SaveCancelModal, TorrentLabels, TorrentsNames } from "./common";
 import React, { useCallback, useEffect, useState } from "react";
 import { useMutateTorrent } from "queries";
 import { notifications } from "notifications";
-import { useBackend, useCapabilities, useServerSelectedTorrents, useServerTorrentData } from "backend/context";
+import { useBackend, useCapabilities, useLabelNames, useServerSelectedTorrents, useServerTorrentData } from "backend/context";
 import { BackendNames } from "backend/types";
 
 export function EditLabelsModal(props: ModalState) {
@@ -30,7 +30,8 @@ export function EditLabelsModal(props: ModalState) {
     const serverData = useServerTorrentData();
     const serverSelected = useServerSelectedTorrents();
     const canLabel = useCapabilities().labels;
-    const unsupportedMessage = `Labels are not supported by this version of ${BackendNames[useBackend().kind]}`;
+    const names = useLabelNames();
+    const unsupportedMessage = `${names.Many} are not supported by this version of ${BackendNames[useBackend().kind]}`;
     const [labels, setLabels] = useState<string[]>([]);
 
     const calculateInitialLabels = useCallback(() => {
@@ -54,7 +55,7 @@ export function EditLabelsModal(props: ModalState) {
     const onSave = useCallback(() => {
         if (!canLabel) {
             notifications.show({
-                title: "Can not set labels",
+                title: `Can not set ${names.many}`,
                 message: unsupportedMessage,
                 color: "red",
             });
@@ -69,13 +70,13 @@ export function EditLabelsModal(props: ModalState) {
             {
                 onSuccess: () => {
                     notifications.show({
-                        message: "Labels are updated",
+                        message: `${names.Many} are updated`,
                         color: "green",
                     });
                 },
                 onError: (error) => {
                     notifications.show({
-                        title: "Failed to update labels",
+                        title: `Failed to update ${names.many}`,
                         message: String(error),
                         color: "red",
                     });
@@ -83,7 +84,7 @@ export function EditLabelsModal(props: ModalState) {
             },
         );
         close();
-    }, [canLabel, unsupportedMessage, mutate, serverSelected, labels, close]);
+    }, [canLabel, unsupportedMessage, names, mutate, serverSelected, labels, close]);
 
     return <>
         {props.opened
@@ -92,12 +93,12 @@ export function EditLabelsModal(props: ModalState) {
                 size="lg"
                 onClose={props.close}
                 onSave={onSave}
-                title="Edit torrent labels"
+                title={`Edit torrent ${names.many}`}
             >
                 {!canLabel
                     ? <div className="text-lg text-destructive">{unsupportedMessage}</div>
                     : <>
-                        <div className="mb-2">Enter new labels for</div>
+                        <div className="mb-2">{`Enter new ${names.many} for`}</div>
                         <TorrentsNames />
                     </>}
                 <div className="min-h-[17rem]">

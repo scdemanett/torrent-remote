@@ -38,6 +38,12 @@ export const BackendNames: Record<BackendKind, string> = {
     qbittorrent: "qBittorrent",
 };
 
+/** What each daemon calls the free form labels of a torrent, the UI uses the same word */
+export const LabelNames: Record<BackendKind, { one: string, many: string }> = {
+    transmission: { one: "label", many: "labels" },
+    qbittorrent: { one: "tag", many: "tags" },
+};
+
 /** The torrent's info hash, lower case hex. Stable across daemon restarts. */
 export type TorrentId = string;
 
@@ -101,6 +107,8 @@ export interface Torrent {
     /** Always with forward slashes */
     downloadDir: string,
     labels: string[],
+    /** The one category the torrent is in, "" if none or the server has no categories */
+    category: string,
     magnetLink: string,
     isPrivate: boolean,
 
@@ -225,6 +233,8 @@ export interface TorrentDetails extends Torrent {
 export interface TorrentChanges {
     priority?: Priority,
     labels?: string[],
+    /** "" takes the torrent out of its category */
+    category?: string,
     sequential?: boolean,
     bandwidthGroup?: string,
     downloadLimited?: boolean,
@@ -265,6 +275,7 @@ export interface AddTorrentParams {
     /** "" for the server's default */
     downloadDir: string,
     labels: string[],
+    category?: string,
     paused: boolean,
     sequential: boolean,
     priority: Priority,
@@ -377,6 +388,8 @@ export interface Capabilities {
     /** Rename the torrent and the files and folders inside it */
     renamePaths: boolean,
     labels: boolean,
+    /** Torrents can be put in a category, one each, besides their labels */
+    categories: boolean,
     /** Labels can be given when a torrent is added */
     labelsOnAdd: boolean,
     sequentialDownload: boolean,

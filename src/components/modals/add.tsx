@@ -19,10 +19,10 @@
 
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ModalState, LocationData } from "./common";
-import { HkModal, TorrentLabels, TorrentLocation, useTorrentLocation } from "./common";
+import { CategoryInput, HkModal, TorrentLabels, TorrentLocation, useTorrentLocation } from "./common";
 import type { AddTorrentResult, Priority, Torrent } from "backend/types";
 import { PriorityColors, PriorityStrings } from "backend/types";
-import { useBackend, useCapabilities, useServerTorrentData } from "backend/context";
+import { useBackend, useCapabilities, useLabelNames, useServerTorrentData } from "backend/context";
 import { CachedFileTree } from "cachedfiletree";
 import { FileTreeTable, useUnwantedFiles } from "components/tables/filetreetable";
 import { notifications } from "notifications";
@@ -49,6 +49,8 @@ interface AddCommonProps extends React.PropsWithChildren {
     location: LocationData,
     labels: string[],
     setLabels: React.Dispatch<string[]>,
+    category: string,
+    setCategory: (category: string) => void,
     start: boolean,
     setStart: (b: boolean) => void,
     sequential: boolean,
@@ -60,15 +62,24 @@ interface AddCommonProps extends React.PropsWithChildren {
 
 function AddCommon(props: AddCommonProps) {
     const capabilities = useCapabilities();
+    const labelNames = useLabelNames();
     const priorityColor = PriorityColors.get(props.priority);
 
     return <>
         <TorrentLocation {...props.location} inputLabel="Download directory" disabled={props.disabled} />
+        {capabilities.categories
+            && <CategoryInput
+                category={props.category}
+                setCategory={props.setCategory}
+                inputLabel="Category"
+                disabled={props.disabled}
+                enabled={props.opened}
+            />}
         {capabilities.labelsOnAdd
             && <TorrentLabels
                 labels={props.labels}
                 setLabels={props.setLabels}
-                inputLabel="Labels"
+                inputLabel={labelNames.Many}
                 disabled={props.disabled}
             />}
         <div className="flex flex-wrap items-center gap-2">
@@ -114,6 +125,7 @@ function useCommonProps(opened: boolean) {
     const config = useContext(ConfigContext);
     const location = useTorrentLocation();
     const [labels, setLabels] = useState<string[]>([]);
+    const [category, setCategory] = useState("");
     const [start, setStart] = useState<boolean>(true);
     const [sequential, setSequential] = useState<boolean>(false);
     const [priority, setPriority] = useState<Priority>(0);
@@ -140,13 +152,15 @@ function useCommonProps(opened: boolean) {
         location,
         labels,
         setLabels,
+        category,
+        setCategory,
         start,
         setStart,
         sequential,
         setSequential,
         priority,
         setPriority,
-    }), [opened, location, labels, start, sequential, priority]);
+    }), [opened, location, labels, category, start, sequential, priority]);
 
     return useMemo(() => ({
         props,
@@ -330,6 +344,7 @@ export function AddMagnet(props: AddCommonModalProps) {
                             hash: current.magnetData?.hash,
                             downloadDir: common.props.location.path,
                             labels: common.props.labels,
+                            category: common.props.category.trim(),
                             paused: !common.props.start,
                             sequential: common.props.sequential,
                             priority: common.props.priority,
@@ -708,6 +723,7 @@ export function AddTorrent(props: AddCommonModalProps) {
                             hash: td.hash,
                             downloadDir: common.props.location.path,
                             labels: common.props.labels,
+                            category: common.props.category.trim(),
                             paused: !common.props.start,
                             sequential: common.props.sequential,
                             priority: common.props.priority,

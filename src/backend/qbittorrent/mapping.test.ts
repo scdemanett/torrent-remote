@@ -54,6 +54,12 @@ describe("torrentFromRaw", () => {
         expect(torrent({ has_tracker_error: true })).toMatchObject({ hasError: true, errorText: "" });
     });
 
+    it("keeps the category apart from the tags", () => {
+        expect(torrent().category).toBe("Linux ISOs");
+        expect(torrent({ category: "" }).category).toBe("");
+        expect(capabilitiesFromRaw("2.11.2").categories).toBe(true);
+    });
+
     it("turns tags into labels and normalizes the path", () => {
         expect(torrent().labels).toEqual(["linux", "iso"]);
         expect(torrent({ tags: "" }).labels).toEqual([]);

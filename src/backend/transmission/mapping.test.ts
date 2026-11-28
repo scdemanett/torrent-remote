@@ -171,6 +171,11 @@ describe("torrentFromRaw", () => {
         expect(torrent()).toMatchObject({ seedRatioMode: "global", peerLimit: -1, fileCount: -1 });
     });
 
+    it("has no categories", () => {
+        expect(torrent().category).toBe("");
+        expect(capabilitiesFromRaw(session()).categories).toBe(false);
+    });
+
     it("fills in defaults for fields that were not requested", () => {
         const t = torrentFromRaw({ id: 2, hashString: "bb", name: "x", status: 6, trackerStats: [] });
         expect(t).toMatchObject({ labels: [], totalSize: 0, eta: -1, magnetLink: "", downloadDir: "" });

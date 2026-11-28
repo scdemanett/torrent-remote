@@ -31,6 +31,7 @@ import classes from "./details.module.css";
 import { CachedFileTree } from "cachedfiletree";
 import { useFileTree, useMutateTorrent, useSessionStats, useTorrentDetails } from "queries";
 import { ConfigContext } from "config";
+import { useCapabilities, useLabelNames } from "backend/context";
 import { useResizeObserver } from "hooks";
 import { MemoSectionsContextMenu, getSectionsMap } from "./sectionscontextmenu";
 import { useContextMenu } from "./contextmenu";
@@ -244,6 +245,8 @@ function ReadonlyInput({ value }: { value: string }) {
 
 function TorrentDetails(props: { torrent: TorrentDetails }) {
     const config = useContext(ConfigContext);
+    const { categories } = useCapabilities();
+    const labelNames = useLabelNames();
 
     const fullPath = ensurePathDelimiter(props.torrent.downloadDir) + fileSystemSafeName(props.torrent.name);
 
@@ -279,7 +282,8 @@ function TorrentDetails(props: { torrent: TorrentDetails }) {
             <DetailItem name="Magnet link:">
                 <ReadonlyInput value={props.torrent.magnetLink} />
             </DetailItem>
-            <DetailItem name="Labels:"><LabelsField {...props} fieldName="labels" /></DetailItem>
+            {categories && <DetailItem name="Category:">{props.torrent.category}</DetailItem>}
+            <DetailItem name={`${labelNames.Many}:`}><LabelsField {...props} fieldName="labels" /></DetailItem>
         </DetailsGrid>
     );
 }

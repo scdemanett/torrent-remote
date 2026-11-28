@@ -59,6 +59,9 @@ function qbittorrent(options: ServerOptions = {}) {
             case "torrents/pieceStates": return { body: [2, 0] };
             case "sync/torrentPeers": return { body: { rid: 1, peers: peers() } };
             case "transfer/speedLimitsMode": return { body: "0" };
+            case "torrents/categories": return {
+                body: { Music: { name: "Music", savePath: "" }, "Linux ISOs": { name: "Linux ISOs", savePath: "" } },
+            };
             default: return { body: "" };
         }
     });
@@ -219,6 +222,32 @@ describe("QBittorrentBackend", () => {
             ["torrents/addTags", { hashes: "aa|bb", tags: "x,y" }],
             ["torrents/removeTags", { hashes: "aa", tags: "" }],
         ]);
+    });
+
+    it("lists the server's categories", async () => {
+        const { backend } = qbittorrent();
+        expect(await backend.getCategories()).toEqual(["Linux ISOs", "Music"]);
+    });
+
+    it("sets a category, creating it when it is new, and clears it", async () => {
+        const { backend, posts } = qbittorrent();
+        await backend.setTorrents(["aa", "bb"], { category: "Music" });
+        await backend.setTorrents(["aa"], { category: "Films" });
+        await backend.setTorrents(["aa"], { category: "" });
+        expect(posts().map((c) => [c.path, c.form])).toEqual([
+            ["torrents/setCategory", { hashes: "aa|bb", category: "Music" }],
+            ["torrents/createCategory", { category: "Films", savePath: "" }],
+            ["torrents/setCategory", { hashes: "aa", category: "Films" }],
+            ["torrents/setCategory", { hashes: "aa", category: "" }],
+        ]);
+    });
+
+    it("adds a torrent to a category", async () => {
+        const { backend, posts } = qbittorrent();
+        await backend.addTorrent({
+            url: "magnet:?x", downloadDir: "", labels: [], category: "Music", paused: false, sequential: false, priority: 0,
+        });
+        expect(posts()[0]).toMatchObject({ path: "torrents/add", form: { category: "Music" } });
     });
 
     it("sets speed limits in bytes, 0 for none", async () => {

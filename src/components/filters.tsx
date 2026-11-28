@@ -19,6 +19,7 @@
 
 import React, { useCallback, useContext, useEffect, useMemo, useReducer, useState } from "react";
 import type { Torrent } from "backend/types";
+import { useCapabilities, useLabelNames } from "backend/context";
 import * as Icon from "react-bootstrap-icons";
 import * as StatusIcons from "./statusicons";
 import type { FilterSectionName, SectionsVisibility, StatusFilterName } from "../config";
@@ -107,9 +108,9 @@ const statusFilters: StatusFilter[] = [
     },
 ];
 
-const noLabelsFilter: NamedFilter = {
-    name: "<No labels>",
-    filter: (t: Torrent) => t.labels.length === 0,
+const noCategoryFilter: NamedFilter = {
+    name: "<No category>",
+    filter: (t: Torrent) => t.category === "",
     icon: StatusIcons.Label,
 };
 
@@ -211,6 +212,18 @@ const LabelFilterRow = React.memo(function LabelFilterRow(props: Omit<FilterRowP
         filter={{
             name: props.label,
             filter: (t: Torrent) => t.labels.includes(props.label),
+            icon: StatusIcons.Label,
+        }}
+    />;
+});
+
+const CategoryFilterRow = React.memo(function CategoryFilterRow(props: Omit<FilterRowProps, "filter" | "id"> & { category: string }) {
+    return <FilterRow
+        {...props}
+        id={`category-${props.category}`}
+        filter={{
+            name: props.category,
+            filter: (t: Torrent) => t.category === props.category,
             icon: StatusIcons.Label,
         }}
     />;
@@ -441,9 +454,18 @@ export const Filters = React.memo(function Filters({ torrents, currentFilters, s
         return flattenTree(tree);
     }, [pathsAndSizes, serverConfig.expandedDirFilters, config.values.interface.compactDirectories]);
 
-    const [labels, trackers] = useMemo(() => {
+    const capabilities = useCapabilities();
+    const labelNames = useLabelNames();
+    const noLabelsFilter = useMemo<NamedFilter>(() => ({
+        name: `<No ${labelNames.many}>`,
+        filter: (t: Torrent) => t.labels.length === 0,
+        icon: StatusIcons.Label,
+    }), [labelNames]);
+
+    const [labels, trackers, categories] = useMemo(() => {
         const labels: Record<string, { count: number, size: number }> = {};
         const trackers: Record<string, { count: number, size: number }> = {};
+        const categories: Record<string, { count: number, size: number }> = {};
         config.values.interface.preconfiguredLabels.forEach((label) => {
             labels[label] = { count: 0, size: 0 };
         });
@@ -460,7 +482,14 @@ export const Filters = React.memo(function Filters({ torrents, currentFilters, s
             trackers[t.mainTracker].size += t.sizeWhenDone;
         });
 
-        return [labels, trackers];
+        torrents.forEach((t) => {
+            if (t.category === "") return;
+            if (!(t.category in categories)) categories[t.category] = { count: 0, size: 0 };
+            categories[t.category].count += 1;
+            categories[t.category].size += t.sizeWhenDone;
+        });
+
+        return [labels, trackers, categories];
     }, [config, torrents]);
 
     const [sections, setSections] = useReducer(
@@ -598,7 +627,7 @@ export const Filters = React.memo(function Filters({ torrents, currentFilters, s
                     />)}
             </div>}
             {sections[sectionsMap.Labels].visible && <div style={{ order: sectionsMap.Labels }}>
-                <LabeledSeparator className="mx-1.5 mt-2" label="Labels" />
+                <LabeledSeparator className="mx-1.5 mt-2" label={labelNames.Many} />
                 <FilterRow
                     id="nolabels"
                     filter={noLabelsFilter}
@@ -617,6 +646,27 @@ export const Filters = React.memo(function Filters({ torrents, currentFilters, s
                         showSizes={showSizes}
                     />)}
             </div>}
+            {capabilities.categories && sections[sectionsMap.Categories]?.visible
+                && <div style={{ order: sectionsMap.Categories }}>
+                    <LabeledSeparator className="mx-1.5 mt-2" label="Categories" />
+                    <FilterRow
+                        id="nocategory"
+                        filter={noCategoryFilter}
+                        stats={statCount(torrents.filter(noCategoryFilter.filter))}
+                        currentFilters={currentFilters}
+                        setCurrentFilters={setCurrentFilters}
+                        showSizes={showSizes}
+                    />
+                    {Object.keys(categories).sort().map((category) =>
+                        <CategoryFilterRow
+                            key={`categories-${category}`}
+                            category={category}
+                            stats={categories[category]}
+                            currentFilters={currentFilters}
+                            setCurrentFilters={setCurrentFilters}
+                            showSizes={showSizes}
+                        />)}
+                </div>}
             {sections[sectionsMap.Trackers].visible && <div style={{ order: sectionsMap.Trackers }}>
                 <LabeledSeparator className="mx-1.5 mt-2" label="Trackers" />
                 {Object.keys(trackers).sort().map((tracker) =>

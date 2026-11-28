@@ -17,10 +17,11 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import React, { useContext } from "react";
+import React, { useContext, useMemo } from "react";
 import type { Backend } from "./backend";
 import { NoCapabilities } from "./backend";
 import type { Capabilities, Torrent, TorrentId } from "./types";
+import { LabelNames } from "./types";
 
 /** The server the surrounding UI talks to */
 export const BackendContext = React.createContext<Backend | undefined>(undefined);
@@ -29,6 +30,19 @@ export function useBackend(): Backend {
     const backend = useContext(BackendContext);
     if (backend === undefined) throw new Error("No server connection in this part of the UI");
     return backend;
+}
+
+function capitalize(word: string) {
+    return word.charAt(0).toUpperCase() + word.slice(1);
+}
+
+/** The word the current server uses for a torrent's labels: "labels", "tags"... */
+export function useLabelNames() {
+    const kind = useContext(BackendContext)?.kind ?? "transmission";
+    return useMemo(() => {
+        const { one, many } = LabelNames[kind];
+        return { one, many, One: capitalize(one), Many: capitalize(many) };
+    }, [kind]);
 }
 
 export interface ServerTorrentData {

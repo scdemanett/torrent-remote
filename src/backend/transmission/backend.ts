@@ -244,4 +244,8 @@ export class TransmissionBackend implements Backend {
     async setBandwidthGroup(group: BandwidthGroup) {
         await this.rpc("group-set", bandwidthGroupToRaw(group));
     }
+
+    async getCategories(): Promise<string[]> {
+        return await Promise.resolve([]);
+    }
 }

@@ -132,6 +132,10 @@ export function Server({ hostname, tabsRef, toolbarExtra, toggleTabStrip }: Serv
                 if (!path.includes(term.slice(5))) return false;
             } else if (term.startsWith("label:") || term.startsWith("label=")) {
                 if (!labels.includes(term.slice(6))) return false;
+            } else if (term.startsWith("tag:") || term.startsWith("tag=")) {
+                if (!labels.includes(term.slice(4))) return false;
+            } else if (term.startsWith("category:") || term.startsWith("category=")) {
+                if (!t.category.toLowerCase().includes(term.slice(9))) return false;
             } else if (!name.includes(term)) return false;
         }
         return true;

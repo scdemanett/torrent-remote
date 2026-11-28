@@ -19,7 +19,7 @@
 
 import classes from "./common.module.css";
 import { ConfigContext, ServerConfigContext } from "config";
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { pathMapFromServer, pathMapToServer } from "trutil";
 import * as Icon from "react-bootstrap-icons";
 import { useServerSelectedTorrents, useServerTorrentData } from "backend/context";
@@ -31,6 +31,7 @@ import { Button } from "components/ui/button";
 import { Loader } from "components/ui/loader";
 import { Separator } from "components/ui/separator";
 import { TextInput } from "components/ui/fields";
+import { useCategories } from "queries";
 import { TagsInput } from "components/ui/tags-input";
 import {
     DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -359,6 +360,49 @@ interface TorrentLabelsProps {
     inputLabel?: string,
     disabled?: boolean,
     initiallyOpened?: boolean,
+}
+
+interface CategoryInputProps {
+    category: string,
+    setCategory: (category: string) => void,
+    inputLabel?: string,
+    disabled?: boolean,
+    /** fetch the server's categories, false while the dialog is closed */
+    enabled: boolean,
+    autoFocus?: boolean,
+}
+
+/** A text field that suggests the categories that exist; any other name makes a new one */
+export function CategoryInput(props: CategoryInputProps) {
+    const serverData = useServerTorrentData();
+    const { data: serverCategories } = useCategories(props.enabled);
+    const listId = useId();
+
+    const categories = useMemo(() => {
+        const categories = new Set<string>(serverCategories ?? []);
+        for (const t of serverData.torrents) {
+            if (t.category !== "") categories.add(t.category);
+        }
+        return Array.from(categories).sort((a, b) => a.localeCompare(b));
+    }, [serverCategories, serverData.torrents]);
+
+    return <>
+        <TextInput
+            value={props.category}
+            label={props.inputLabel}
+            disabled={props.disabled}
+            onChange={(e) => { props.setCategory(e.currentTarget.value); }}
+            list={listId}
+            data-autofocus={props.autoFocus}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck="false"
+        />
+        <datalist id={listId}>
+            {categories.map((category) => <option key={category} value={category} />)}
+        </datalist>
+    </>;
 }
 
 export function TorrentLabels(props: TorrentLabelsProps) {

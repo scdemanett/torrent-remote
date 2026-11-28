@@ -253,6 +253,11 @@ export class QBittorrentBackend implements Backend {
             }
         }
 
+        if (changes.category !== undefined) {
+            await this.ensureCategory(changes.category);
+            await this.post("torrents/setCategory", { hashes: all, category: changes.category });
+        }
+
         if (changes.downloadLimited !== undefined || changes.downloadLimit !== undefined) {
             await this.setSpeedLimit("setDownloadLimit", "dl_limit", ids, changes.downloadLimited, changes.downloadLimit);
         }
@@ -279,6 +284,17 @@ export class QBittorrentBackend implements Backend {
         const files = changes.filesWanted !== undefined || changes.filesUnwanted !== undefined
             || changes.filePriority !== undefined;
         if (files) await this.setFiles(ids[0], changes);
+    }
+
+    async getCategories(): Promise<string[]> {
+        const categories = await this.getJson("torrents/categories");
+        return Object.keys(categories).sort((a, b) => a.localeCompare(b));
+    }
+
+    /** A torrent can only be put in a category the server knows */
+    private async ensureCategory(category: string) {
+        if (category === "" || (await this.getCategories()).includes(category)) return;
+        await this.post("torrents/createCategory", { category, savePath: "" });
     }
 
     private async setSpeedLimit(
@@ -432,6 +448,10 @@ export class QBittorrentBackend implements Backend {
             form.append("autoTMM", "false");
         }
         if (params.labels.length > 0) form.append("tags", params.labels.join(","));
+        if (params.category !== undefined && params.category !== "") {
+            await this.ensureCategory(params.category);
+            form.append("category", params.category);
+        }
         // "paused" was renamed to "stopped" in qBittorrent 5.0
         form.append("stopped", stopped);
         form.append("paused", stopped);

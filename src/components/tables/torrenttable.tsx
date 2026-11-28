@@ -21,7 +21,7 @@ import "css/torrenttable.css";
 import React, { memo, useCallback, useContext, useEffect, useMemo } from "react";
 import type { Priority, Torrent, TorrentAction, TorrentField, TorrentId, TorrentStatus } from "backend/types";
 import { PriorityColors, PriorityStrings, StatusStrings } from "backend/types";
-import { useCapabilities, useServerTorrentData, useServerSelectedTorrents } from "backend/context";
+import { useCapabilities, useLabelNames, useServerTorrentData, useServerSelectedTorrents } from "backend/context";
 import type { ColumnDef, ColumnVisibilityState } from "@tanstack/react-table";
 import { bytesToHumanReadableStr, fileSystemSafeName, modKeyString, pathMapFromServer, secondsToHumanReadableStr, timestampToDateString, torrentProgressbarStyle } from "trutil";
 import { ProgressBar } from "../progressbar";
@@ -153,6 +153,7 @@ const AllFields: readonly TableField[] = [
     { columnId: "secondsSeeding", name: "secondsSeeding", label: "Seeding time", component: TimeField },
     { columnId: "isPrivate", name: "isPrivate", label: "Private", component: BoolField },
     { columnId: "labels", name: "labels", label: "Labels", component: LabelsField },
+    { columnId: "category", name: "category", label: "Category", component: StringField },
     { columnId: "group", name: "bandwidthGroup", label: "Bandwidth group", component: StringField },
     { columnId: "file-count", name: "fileCount", label: "File count", component: PositiveNumberField },
     { columnId: "pieceCount", name: "pieceCount", label: "Piece count", component: PositiveNumberField },
@@ -438,6 +439,14 @@ export function TorrentTable(props: {
 
     const getRowId = useCallback((t: Torrent) => t.id, []);
 
+    // columns follow what the server has and what it calls things
+    const { categories } = useCapabilities();
+    const labelNames = useLabelNames();
+    const columns = useMemo(() => Columns
+        .filter((c) => categories || c.id !== "category")
+        .map((c) => c.id === "labels" ? { ...c, header: labelNames.Many } : c),
+    [categories, labelNames]);
+
     const { onColumnVisibilityChange } = props;
     const onVisibilityChange = useCallback(
         (visibility: ColumnVisibilityState) => { onColumnVisibilityChange(getRequiredFields(visibility)); },
@@ -488,7 +497,7 @@ export function TorrentTable(props: {
             />
             <TrguiTable<Torrent> {...{
                 tablename: "torrents",
-                columns: Columns,
+                columns,
                 data: props.torrents,
                 getRowId,
                 selected,
@@ -513,6 +522,7 @@ function TorrentContextMenu(props: {
     const serverData = useServerTorrentData();
     const serverSelected = useServerSelectedTorrents();
     const capabilities = useCapabilities();
+    const labelNames = useLabelNames();
 
     const { onRowDoubleClick } = props;
     const onOpen = useCallback((reveal: boolean) => {
@@ -685,8 +695,16 @@ function TorrentContextMenu(props: {
                     disabled={serverSelected.size === 0}
                     rightSection={<Kbd>F7</Kbd>}
                 >
-                    Set labels...
+                    {`Set ${labelNames.many}...`}
                 </MenuItem>
+                {capabilities.categories
+                    && <MenuItem
+                        onClick={() => props.modals.current?.setCategory()}
+                        leftSection={<Icon.BookmarkFill size="1.1rem" />}
+                        disabled={serverSelected.size === 0}
+                    >
+                        Set category...
+                    </MenuItem>}
                 <MenuItem
                     onClick={() => props.modals.current?.remove()}
                     leftSection={<Icon.XCircleFill size="1.1rem" color={Palette.red[6]} />}

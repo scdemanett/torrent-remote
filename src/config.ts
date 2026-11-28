@@ -83,7 +83,8 @@ export type TableName = typeof TableNames[number];
 
 export type SplitType = "vertical" | "horizontal";
 
-const FilterSections = ["Status", "Directories", "Labels", "Trackers"] as const;
+// New sections go last: saved settings are merged over the defaults by position
+const FilterSections = ["Status", "Directories", "Labels", "Trackers", "Categories"] as const;
 export type FilterSectionName = typeof FilterSections[number];
 
 const StatusFilters = [
@@ -353,6 +354,25 @@ const DefaultSettings: Settings = {
 // "trguing interface settings" files exported by TrguiNG are still accepted
 const interfaceSettingsTypes = ["torrent-remote interface settings", "trguing interface settings"];
 
+/**
+ * Saved section lists may lack sections added since, or (after importing
+ * settings) name some twice. Keeps the saved order, adds what is missing.
+ */
+export function completeSections<S extends string>(
+    saved: SectionsVisibility<S>, all: readonly S[],
+): SectionsVisibility<S> {
+    const result: SectionsVisibility<S> = [];
+    for (const entry of saved) {
+        if (all.includes(entry.section) && !result.some((r) => r.section === entry.section)) {
+            result.push(entry);
+        }
+    }
+    for (const section of all) {
+        if (!result.some((r) => r.section === section)) result.push({ section, visible: true });
+    }
+    return result;
+}
+
 export class Config {
     values = DefaultSettings;
 
@@ -390,6 +410,8 @@ export class Config {
         }
 
         // sanitize data
+        this.values.interface.filterSections =
+            completeSections(this.values.interface.filterSections, FilterSections);
         this.values.app.openTabs = this.values.app.openTabs.filter(
             (name) => this.values.servers.find((s) => s.name === name) !== undefined,
         );

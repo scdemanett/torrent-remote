@@ -32,7 +32,7 @@ import type { HotkeyHandlers } from "hotkeys";
 import { useHotkeysContext } from "hotkeys";
 import { useHotkeys } from "hooks";
 import { modKeyString } from "trutil";
-import { useCapabilities, useServerSelectedTorrents } from "backend/context";
+import { useCapabilities, useLabelNames, useServerSelectedTorrents } from "backend/context";
 import { ConfigContext } from "config";
 import { Palette } from "palette";
 import { useComputedColorScheme } from "./theme";
@@ -210,6 +210,7 @@ function Toolbar(props: ToolbarProps) {
 
     const handlers = useButtonHandlers(props, altSpeedMode, setAltSpeedMode);
     const { torrentPriority } = useCapabilities();
+    const labelNames = useLabelNames();
 
     const hk = useHotkeysContext();
 
@@ -316,7 +317,7 @@ function Toolbar(props: ToolbarProps) {
                     <Icon.FolderFill size="1.5rem" color={Palette.yellow[4]} stroke={Palette.yellow[5]} />
                 </ToolbarButton>
                 <ToolbarButton
-                    title="Set labels (F7)"
+                    title={`Set ${labelNames.many} (F7)`}
                     onClick={handlers.setLabels}
                 >
                     <Icon.TagsFill size="1.5rem" color={Palette.blue[6]} />

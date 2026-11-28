@@ -58,6 +58,7 @@ const fieldSources: Record<TorrentField, readonly TorrentFieldsType[]> = {
     errorText: ["error", "errorString", "trackerStats", "status"],
     downloadDir: ["downloadDir"],
     labels: ["labels"],
+    category: [],
     magnetLink: ["magnetLink"],
     isPrivate: ["isPrivate"],
     totalSize: ["totalSize"],
@@ -198,6 +199,7 @@ export function torrentFromRaw(t: Raw): Torrent {
         errorText,
         downloadDir: ((t.downloadDir ?? "") as string).replaceAll("\\", "/"),
         labels: t.labels ?? [],
+        category: "",
         magnetLink: t.magnetLink ?? "",
         isPrivate: t.isPrivate === true,
 
@@ -516,6 +518,7 @@ export function capabilitiesFromRaw(session: Raw): Capabilities {
     return {
         renamePaths: rpc >= 15,
         labels: rpc >= 16,
+        categories: false,
         labelsOnAdd: rpc >= 17,
         sequentialDownload: rpc >= 18,
         sequentialOnAdd: rpc >= 18,

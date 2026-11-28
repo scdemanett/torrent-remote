@@ -214,6 +214,10 @@ export function useMutateTorrent() {
             delete fields.filePriority;
             updateCachedTorrentFields(serverConfig.name, torrentIds, fields);
             void queryClient.invalidateQueries({ queryKey: TorrentKeys.all(serverConfig.name) });
+            if (changes.category !== undefined) {
+                // a new name creates the category
+                void queryClient.invalidateQueries({ queryKey: CategoryKeys.all(serverConfig.name) });
+            }
         },
     });
 }
@@ -429,6 +433,25 @@ export function useBandwidthGroups(enabled: boolean) {
         enabled,
         queryFn: useCallback(async () => {
             return await backend.getBandwidthGroups();
+        }, [backend]),
+    });
+}
+
+const CategoryKeys = {
+    all: (server: string) => [server, "categories"] as const,
+};
+
+/** The categories defined on the server, whether any torrent is in them or not */
+export function useCategories(enabled: boolean) {
+    const serverConfig = useContext(ServerConfigContext);
+    const backend = useBackend();
+
+    return useQuery({
+        queryKey: CategoryKeys.all(serverConfig.name),
+        staleTime: 1000 * 30,
+        enabled,
+        queryFn: useCallback(async () => {
+            return await backend.getCategories();
         }, [backend]),
     });
 }

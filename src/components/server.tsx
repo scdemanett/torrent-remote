@@ -21,8 +21,10 @@ import classes from "./server.module.css";
 import React, { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { SplitType } from "../config";
 import { ConfigContext, ServerConfigContext } from "../config";
-import type { ServerTorrentData, Torrent } from "../rpc/torrent";
-import { ServerRpcVersionContext, ServerSelectedTorrentsContext, ServerTorrentDataContext } from "../rpc/torrent";
+import type { ServerTorrentData } from "backend/context";
+import type { Capabilities, Torrent, TorrentField, TorrentId } from "backend/types";
+import { ServerCapabilitiesContext, ServerSelectedTorrentsContext, ServerTorrentDataContext, useBackend } from "backend/context";
+import { NoCapabilities } from "backend/backend";
 import { MemoizedDetails } from "./details";
 import type { TorrentFilter } from "./filters";
 import { DefaultFilter, Filters } from "./filters";
@@ -30,8 +32,6 @@ import { Statusbar } from "./statusbar";
 import { TorrentTable, useInitialTorrentRequiredFields } from "./tables/torrenttable";
 import { MemoizedToolbar } from "./toolbar";
 import { useSession, useTorrentList } from "queries";
-import type { TorrentFieldsType } from "rpc/transmission";
-import { Status } from "rpc/transmission";
 import type { ModalCallbacks } from "./modals/servermodals";
 import { MemoizedServerModals } from "./modals/servermodals";
 import { useAppHotkeys, useHotkeysContext } from "hotkeys";
@@ -59,11 +59,11 @@ function useSelected() {
     const selectAll = useRef(() => { });
 
     const [selectedTorrents, selectedReducer] = useReducer((
-        selected: Set<number>,
+        selected: Set<TorrentId>,
         action: { verb: "add" | "set" | "toggle" | "filter", ids: string[] },
     ) => {
         let result = new Set(selected);
-        const ids = action.ids.map((t) => +t);
+        const ids = action.ids;
         if (action.verb === "set") {
             result.clear();
             for (const id of ids) result.add(id);
@@ -83,7 +83,7 @@ function useSelected() {
         };
 
         return result;
-    }, new Set<number>());
+    }, new Set<TorrentId>());
 
     useEffect(() => {
         return () => {
@@ -96,16 +96,16 @@ function useSelected() {
 
 interface ServerContextProps extends React.PropsWithChildren {
     data: ServerTorrentData,
-    selected: Set<number>,
-    rpc: number,
+    selected: Set<TorrentId>,
+    capabilities: Capabilities,
 }
 
 function ServerContext(props: ServerContextProps) {
     return <ServerTorrentDataContext.Provider value={props.data}>
         <ServerSelectedTorrentsContext.Provider value={props.selected}>
-            <ServerRpcVersionContext.Provider value={props.rpc}>
+            <ServerCapabilitiesContext.Provider value={props.capabilities}>
                 {props.children}
-            </ServerRpcVersionContext.Provider>
+            </ServerCapabilitiesContext.Provider>
         </ServerSelectedTorrentsContext.Provider>
     </ServerTorrentDataContext.Provider>;
 }
@@ -124,9 +124,9 @@ export function Server({ hostname, tabsRef, toolbarExtra, toggleTabStrip }: Serv
 
     const [searchTerms, setSearchTerms] = useState<string[]>([]);
     const searchFilter = useCallback((t: Torrent) => {
-        const name = t.name.toLowerCase() as string;
-        const path = t.downloadDir.toLowerCase() as string;
-        const labels = ((t.labels ?? []).map((l: string) => l.toLowerCase()) as string[]).join(" ");
+        const name = t.name.toLowerCase();
+        const path = t.downloadDir.toLowerCase();
+        const labels = t.labels.map((l) => l.toLowerCase()).join(" ");
         for (const term of searchTerms) {
             if (term.startsWith("path:") || term.startsWith("path=")) {
                 if (!path.includes(term.slice(5))) return false;
@@ -140,7 +140,7 @@ export function Server({ hostname, tabsRef, toolbarExtra, toggleTabStrip }: Serv
     const [updates, runUpdates] = useState<boolean>(true);
 
     const [tableRequiredFields, setTableRequiredFields] =
-        useState<TorrentFieldsType[]>(useInitialTorrentRequiredFields());
+        useState<TorrentField[]>(useInitialTorrentRequiredFields());
 
     const {
         data: session,
@@ -150,9 +150,9 @@ export function Server({ hostname, tabsRef, toolbarExtra, toggleTabStrip }: Serv
     } = useSession(updates);
     const { data: torrents, isError: torrentsIsError } = useTorrentList(updates, tableRequiredFields);
 
-    const [currentTorrent, setCurrentTorrentInt] = useState<number>();
+    const [currentTorrent, setCurrentTorrentInt] = useState<TorrentId>();
     const setCurrentTorrent = useCallback(
-        (id: string) => { setCurrentTorrentInt(+id); },
+        (id: string) => { setCurrentTorrentInt(id); },
         [setCurrentTorrentInt]);
 
     const { selectedTorrents, selectedReducer, selectAll } = useSelected();
@@ -179,21 +179,23 @@ export function Server({ hostname, tabsRef, toolbarExtra, toggleTabStrip }: Serv
     const [scrollToRow, setScrollToRow] = useState<{ id: string }>();
 
     useEffect(() => {
-        if (currentTorrent !== undefined) setScrollToRow({ id: `${currentTorrent}` });
+        if (currentTorrent !== undefined) setScrollToRow({ id: currentTorrent });
     }, [currentFilters, currentTorrent]);
 
     const modals = useRef<ModalCallbacks>(null);
 
-    const rpcVersion = session?.["rpc-version"] as number ?? 0;
+    // What the server supports is known once its session has been fetched
+    const backend = useBackend();
+    const capabilities = session !== undefined ? backend.capabilities : NoCapabilities;
 
-    const overlayVisible = sessionIsError || sessionIsLoading || rpcVersion < 14;
+    const overlayVisible = sessionIsError || sessionIsLoading || session?.unsupported !== undefined;
 
     // Mirror the connection state onto the tray icon (see tray.rs). The effect
     // only fires when the state changes, and again when the window is shown
     // because the background poller owns the tray while it is hidden.
     const trayState = overlayVisible || torrentsIsError
         ? "disconnected"
-        : torrents?.some((t) => t.status === Status.downloading || t.status === Status.seeding) === true
+        : torrents?.some((t) => t.status === "downloading" || t.status === "seeding") === true
             ? "active"
             : "idle";
     useEffect(() => {
@@ -229,7 +231,7 @@ export function Server({ hostname, tabsRef, toolbarExtra, toggleTabStrip }: Serv
         config.values.interface.mainSplit = mainSplit;
     }, [config, showFiltersPanel, showDetailsPanel, mainSplit]);
 
-    return <ServerContext data={serverData} selected={selectedTorrents} rpc={rpcVersion}>
+    return <ServerContext data={serverData} selected={selectedTorrents} capabilities={capabilities}>
         <div className={`flex flex-col ${classes.serverContainer}`}>
             <MemoizedServerModals ref={modals} {...{ runUpdates, tabsRef }} serverName={serverConfig.name} />
             {overlayVisible && <Overlay blur={10}>
@@ -241,18 +243,14 @@ export function Server({ hostname, tabsRef, toolbarExtra, toggleTabStrip }: Serv
                                 <h1 className="text-3xl font-bold text-[#fa5252]">Failed to load session</h1>
                                 <h3 className="text-xl font-bold text-[#fa5252]">{(sessionError as Error).message}</h3>
                             </>
-                            : session?.["rpc-version"] === undefined
-                                ? <h1 className="text-3xl font-bold text-[#fa5252]">Server does not appear to be transmission daemon</h1>
-                                : rpcVersion < 14
-                                    ? <h1 className="text-3xl font-bold text-[#fa5252]">Transmission version 2.40 or higher is required.</h1>
-                                    : <></>}
+                            : <h1 className="text-3xl font-bold text-[#fa5252]">{session?.unsupported}</h1>}
                 </div>
             </Overlay>}
             <div className={`p-1.5 ${classes.toolbarContainer}`}>
                 <MemoizedToolbar
                     setSearchTerms={setSearchTerms}
                     modals={modals}
-                    altSpeedMode={session?.["alt-speed-enabled"] as boolean ?? false}
+                    altSpeedMode={session?.altSpeedEnabled ?? false}
                     extra={toolbarExtra}
                     toggleFiltersPanel={toggleFiltersPanel}
                     toggleDetailsPanel={toggleDetailsPanel}

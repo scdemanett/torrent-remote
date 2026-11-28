@@ -19,7 +19,7 @@
 
 import type { AccessorFn, CellContext, ColumnDef } from "@tanstack/react-table";
 import React, { useMemo, useContext } from "react";
-import type { Torrent, PeerStats } from "rpc/torrent";
+import type { Peer, TorrentDetails } from "backend/types";
 import { bytesToHumanReadableStr } from "trutil";
 import type { TrguiTableFeatures } from "./common";
 import { TrguiTable, useStandardSelect } from "./common";
@@ -29,45 +29,47 @@ const { TAURI } = await import(/* webpackChunkName: "taurishim" */"taurishim");
 if (TAURI) await import(/* webpackChunkName: "flag-icons" */"flagsshim");
 
 interface TableFieldProps {
-    entry: PeerStats,
-    fieldName: keyof PeerStats,
+    entry: Peer,
+    fieldName: keyof Peer,
 }
 
 interface TableField {
-    name: keyof PeerStats,
+    /** Identifies the column in saved layouts, kept from when the table showed Transmission's own fields */
+    columnId: string,
+    name: keyof Peer,
     label: string,
-    columnId?: string,
-    accessorFn?: AccessorFn<PeerStats>,
+    accessorFn?: AccessorFn<Peer>,
     component?: React.FunctionComponent<TableFieldProps>,
 }
 
 const AllFields: TableField[] = [
-    { name: "address", label: "Address" },
-    { name: "port", label: "Port" },
-    { name: "clientName", label: "Client" },
-    { name: "flagStr", label: "Flags" },
-    { name: "progress", label: "Have", component: PercentField },
-    { name: "rateToPeer", label: "Up speed", component: ByteRateField },
-    { name: "rateToClient", label: "Down speed", component: ByteRateField },
-    { name: "cachedEncrypted", label: "Encrypted" },
-    { name: "cachedFrom", label: "From" },
-    { name: "cachedConnection", label: "Connection" },
-    { name: "cachedProtocol", label: "Protocol" },
-    { name: "cachedStatus", label: "Status" },
+    { columnId: "address", name: "address", label: "Address" },
+    { columnId: "port", name: "port", label: "Port" },
+    { columnId: "clientName", name: "client", label: "Client" },
+    { columnId: "flagStr", name: "flags", label: "Flags" },
+    { columnId: "progress", name: "progress", label: "Have", component: PercentField },
+    { columnId: "rateToPeer", name: "rateToPeer", label: "Up speed", component: ByteRateField },
+    { columnId: "rateToClient", name: "rateToClient", label: "Down speed", component: ByteRateField },
+    { columnId: "cachedEncrypted", name: "encrypted", label: "Encrypted", accessorFn: (p) => p.encrypted ? "yes" : "no" },
+    { columnId: "cachedFrom", name: "source", label: "From" },
+    { columnId: "cachedConnection", name: "incoming", label: "Connection", accessorFn: (p) => p.incoming ? "incoming" : "outgoing" },
+    { columnId: "cachedProtocol", name: "protocol", label: "Protocol" },
+    { columnId: "cachedStatus", name: "status", label: "Status" },
 ];
 
-if (TAURI) AllFields.splice(1, 0, { name: "cachedCountryName", label: "Country", columnId: "country", component: CountryField });
+// Countries come from the database bundled with the desktop app
+if (TAURI) AllFields.splice(1, 0, { columnId: "country", name: "countryName", label: "Country", component: CountryField });
 
 function CountryField(props: TableFieldProps) {
-    const iso = props.entry.cachedCountryIso;
+    const iso = props.entry.countryIso;
     return <div className="flex w-full gap-1.5">
         {iso !== undefined && <span className={`fi fi-${iso.toLowerCase()}`} style={{ flexShrink: 0 }} />}
-        <span>{props.entry.cachedCountryName}</span>
+        <span>{props.entry.countryName}</span>
     </div>;
 }
 
 function ByteRateField(props: TableFieldProps) {
-    const field = props.entry[props.fieldName];
+    const field = props.entry[props.fieldName] as number;
     const stringValue = useMemo(() => {
         return field > 0 ? `${bytesToHumanReadableStr(field)}/s` : "";
     }, [field]);
@@ -77,7 +79,7 @@ function ByteRateField(props: TableFieldProps) {
 
 function PercentField(props: TableFieldProps) {
     const config = useContext(ConfigContext);
-    const now = props.entry[props.fieldName] * 100;
+    const now = props.entry.progress * 100;
     const active = props.entry.rateToClient > 0 || props.entry.rateToPeer > 0;
 
     return <ProgressBar
@@ -88,32 +90,31 @@ function PercentField(props: TableFieldProps) {
     />;
 }
 
-const Columns = AllFields.map((field): ColumnDef<TrguiTableFeatures, PeerStats> => {
-    const cell = (props: CellContext<TrguiTableFeatures, PeerStats, unknown>) => {
+const Columns = AllFields.map((field): ColumnDef<TrguiTableFeatures, Peer> => {
+    const cell = (props: CellContext<TrguiTableFeatures, Peer, unknown>) => {
         if (field.component !== undefined) {
             return <field.component entry={props.row.original} fieldName={field.name} />;
         } else {
             return <div>{props.getValue() as string}</div>;
         }
     };
-    const column: ColumnDef<TrguiTableFeatures, PeerStats> = {
+    const column: ColumnDef<TrguiTableFeatures, Peer> = {
         header: field.label,
-        accessorKey: field.name,
         id: field.columnId,
-        accessorFn: field.accessorFn,
+        accessorFn: field.accessorFn ?? ((peer) => peer[field.name]),
         cell,
     };
     return column;
 });
 
-function getRowId(peer: PeerStats) {
-    return peer.peer_id !== undefined ? peer.peer_id : `${peer.address as string}:${peer.port as number}`;
+function getRowId(peer: Peer) {
+    return peer.id;
 }
 
-export function PeersTable(props: { torrent: Torrent }) {
+export function PeersTable(props: { torrent: TorrentDetails }) {
     const [selected, selectedReducer] = useStandardSelect();
 
-    return <TrguiTable<PeerStats> {...{
+    return <TrguiTable<Peer> {...{
         tablename: "peers",
         columns: Columns,
         data: props.torrent.peers,

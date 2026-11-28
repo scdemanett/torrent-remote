@@ -20,7 +20,8 @@
 import type { ServerConfig } from "config";
 import { ConfigContext, ServerConfigContext } from "config";
 import React, { useContext, useMemo, useRef } from "react";
-import { ClientContext, TransmissionClient } from "rpc/client";
+import { BackendContext } from "backend/context";
+import { createBackend } from "backend";
 import { Server } from "./server";
 import { App } from "./app";
 import type { ServerTabsRef } from "./servertabs";
@@ -44,7 +45,7 @@ export default function WebApp() {
             config.values.servers.push(serverConfig);
         }
 
-        const client = new TransmissionClient(serverConfig.connection, false, false);
+        const client = createBackend(serverConfig.connection);
 
         return { serverConfig, client };
     }, [config]);
@@ -54,9 +55,9 @@ export default function WebApp() {
     return (
         <App>
             <ServerConfigContext.Provider value={serverConfig}>
-                <ClientContext.Provider value={client}>
+                <BackendContext.Provider value={client}>
                     <Server hostname={client.hostname} tabsRef={tabsRef} toggleTabStrip={() => { }} />
-                </ClientContext.Provider>
+                </BackendContext.Provider>
             </ServerConfigContext.Provider>
         </App>
     );

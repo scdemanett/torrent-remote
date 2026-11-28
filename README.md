@@ -35,6 +35,11 @@ Some differentiating features:
 
 Transmission v2.40 or later is required.
 
+The native app can also connect to [qBittorrent](https://www.qbittorrent.org/) (v4.4 or
+later) through its Web UI: pick qBittorrent as the server type and enter the address the Web
+UI is opened at. This is new and covers what the two programs have in common; bandwidth
+groups, torrent priority, the port test and the blocklist are Transmission only.
+
 ## Coming from TrguiNG or transgui
 
 Torrent Remote is a drop-in replacement for TrguiNG. Your TrguiNG settings file

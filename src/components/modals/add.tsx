@@ -20,10 +20,9 @@
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ModalState, LocationData } from "./common";
 import { HkModal, TorrentLabels, TorrentLocation, useTorrentLocation } from "./common";
-import type { PriorityNumberType } from "rpc/transmission";
-import { PriorityColors, PriorityStrings } from "rpc/transmission";
-import type { Torrent } from "rpc/torrent";
-import { useServerTorrentData, useServerRpcVersion } from "rpc/torrent";
+import type { AddTorrentResult, Priority, Torrent } from "backend/types";
+import { PriorityColors, PriorityStrings } from "backend/types";
+import { useBackend, useCapabilities, useServerTorrentData } from "backend/context";
 import { CachedFileTree } from "cachedfiletree";
 import { FileTreeTable, useUnwantedFiles } from "components/tables/filetreetable";
 import { notifications } from "notifications";
@@ -35,7 +34,6 @@ import { bytesToHumanReadableStr, decodeMagnetLink, fileSystemSafeName } from "t
 import { useToggle } from "hooks";
 import * as Icon from "react-bootstrap-icons";
 import classes from "./add.module.css";
-import { useTransmissionClient } from "rpc/client";
 import { paletteColor } from "palette";
 import { cn } from "lib/utils";
 import { Button } from "components/ui/button";
@@ -55,18 +53,18 @@ interface AddCommonProps extends React.PropsWithChildren {
     setStart: (b: boolean) => void,
     sequential: boolean,
     setSequential: (b: boolean) => void,
-    priority: PriorityNumberType,
-    setPriority: (p: PriorityNumberType) => void,
+    priority: Priority,
+    setPriority: (p: Priority) => void,
     disabled?: boolean,
 }
 
 function AddCommon(props: AddCommonProps) {
-    const rpcVersion = useServerRpcVersion();
+    const capabilities = useCapabilities();
     const priorityColor = PriorityColors.get(props.priority);
 
     return <>
         <TorrentLocation {...props.location} inputLabel="Download directory" disabled={props.disabled} />
-        {rpcVersion >= 17
+        {capabilities.labelsOnAdd
             && <TorrentLabels
                 labels={props.labels}
                 setLabels={props.setLabels}
@@ -81,7 +79,7 @@ function AddCommon(props: AddCommonProps) {
                 onChange={props.setStart}
                 className="my-4"
             />
-            {rpcVersion >= 18
+            {capabilities.sequentialOnAdd
                 && <CheckboxField
                     label="Sequential"
                     checked={props.sequential}
@@ -91,16 +89,17 @@ function AddCommon(props: AddCommonProps) {
                 />}
             <div style={{ flexGrow: 1 }} />
             {props.children}
-            <SegmentedControl
-                color={priorityColor === undefined ? undefined : paletteColor(priorityColor)}
-                value={String(props.priority)}
-                onChange={(value) => { props.setPriority(+value as PriorityNumberType); }}
-                disabled={props.disabled}
-                data={Array.from(PriorityStrings.entries()).map(([k, v]) => ({
-                    value: String(k),
-                    label: v,
-                }))}
-            />
+            {capabilities.torrentPriority
+                && <SegmentedControl
+                    color={priorityColor === undefined ? undefined : paletteColor(priorityColor)}
+                    value={String(props.priority)}
+                    onChange={(value) => { props.setPriority(+value as Priority); }}
+                    disabled={props.disabled}
+                    data={Array.from(PriorityStrings.entries()).map(([k, v]) => ({
+                        value: String(k),
+                        label: v,
+                    }))}
+                />}
         </div>
     </>;
 }
@@ -117,7 +116,7 @@ function useCommonProps(opened: boolean) {
     const [labels, setLabels] = useState<string[]>([]);
     const [start, setStart] = useState<boolean>(true);
     const [sequential, setSequential] = useState<boolean>(false);
-    const [priority, setPriority] = useState<PriorityNumberType>(0);
+    const [priority, setPriority] = useState<Priority>(0);
 
     useEffect(() => {
         if (opened) {
@@ -130,7 +129,7 @@ function useCommonProps(opened: boolean) {
                 setPriority(config.values.interface.addTorrentPrioritySelection);
             } else {
                 setPriority((AddTorrentPriorityOptions.indexOf(
-                    config.values.interface.addTorrentPriority) - 1) as PriorityNumberType);
+                    config.values.interface.addTorrentPriority) - 1) as Priority);
             }
             setSequential(config.values.interface.addTorrentSequential);
         }
@@ -227,7 +226,7 @@ export function AddMagnet(props: AddCommonModalProps) {
 
     useEffect(() => {
         if (magnetData !== undefined && magnetData.hash !== "") {
-            const torrent = serverData.torrents.find((t) => t.hashString === magnetData.hash);
+            const torrent = serverData.torrents.find((t) => t.id === magnetData.hash);
             setExistingTorrent(torrent);
         } else {
             setExistingTorrent(undefined);
@@ -237,24 +236,12 @@ export function AddMagnet(props: AddCommonModalProps) {
     const common = useCommonProps(props.opened);
     const { close } = props;
     const addMutation = useAddTorrent(
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        useCallback((response: any) => {
-            const duplicate = response.arguments["torrent-duplicate"];
-            if (duplicate !== undefined) {
-                notifications.show({
-                    title: "Torrent already exists",
-                    message: duplicate.name,
-                    color: "green",
-                });
-            }
-            const added = response.arguments["torrent-added"];
-            if (added !== undefined) {
-                notifications.show({
-                    title: "Torrent added",
-                    message: added.name,
-                    color: "green",
-                });
-            }
+        useCallback((result: AddTorrentResult) => {
+            notifications.show({
+                title: result.outcome === "duplicate" ? "Torrent already exists" : "Torrent added",
+                message: result.name,
+                color: "green",
+            });
         }, []),
         useCallback((e) => {
             console.error("Failed to add torrent:", e);
@@ -267,9 +254,9 @@ export function AddMagnet(props: AddCommonModalProps) {
     );
     const mutateAddTrackers = useTorrentAddTrackers();
 
-    // capturing client here instead of the mutation hook to maintain it
+    // capturing the backend here instead of in the mutation hook to keep it
     // throughout the batch regardless of server switches or closed tabs
-    const client = useTransmissionClient();
+    const backend = useBackend();
 
     const onAdd = useCallback(() => {
         if (magnet === "") return;
@@ -287,7 +274,7 @@ export function AddMagnet(props: AddCommonModalProps) {
 
             let existing: Torrent | undefined = undefined;
             if (parsed.hash !== "") {
-                const torrent = serverData.torrents.find((t) => t.hashString === parsed.hash);
+                const torrent = serverData.torrents.find((t) => t.id === parsed.hash);
                 if (torrent !== undefined) {
                     existing = torrent;
                 }
@@ -337,13 +324,16 @@ export function AddMagnet(props: AddCommonModalProps) {
                 // New torrent - add
                 addMutation.mutate(
                     {
-                        client,
-                        url: current.link,
-                        downloadDir: common.props.location.path,
-                        labels: common.props.labels,
-                        paused: !common.props.start,
-                        sequential_download: common.props.sequential,
-                        bandwidthPriority: common.props.priority,
+                        backend,
+                        torrent: {
+                            url: current.link,
+                            hash: current.magnetData?.hash,
+                            downloadDir: common.props.location.path,
+                            labels: common.props.labels,
+                            paused: !common.props.start,
+                            sequential: common.props.sequential,
+                            priority: common.props.priority,
+                        },
                         canRename: false,
                     },
                     {
@@ -385,7 +375,7 @@ export function AddMagnet(props: AddCommonModalProps) {
 
         close();
         processNextLink();
-    }, [client, serverData, common, addMutation, mutateAddTrackers, close, magnet]);
+    }, [backend, serverData, common, addMutation, mutateAddTrackers, close, magnet]);
 
     const config = useContext(ConfigContext);
     const shouldOpen = !config.values.interface.skipAddDialog || typeof props.uri !== "string";
@@ -612,7 +602,7 @@ export function AddTorrent(props: AddCommonModalProps) {
 
     const existingTorrent = useMemo(() => {
         if (torrentData !== undefined && torrentData.length === 1) {
-            return serverData.torrents.find((t) => t.hashString === torrentData[0].hash);
+            return serverData.torrents.find((t) => t.id === torrentData[0].hash);
         }
         return undefined;
     }, [serverData.torrents, torrentData]);
@@ -625,7 +615,7 @@ export function AddTorrent(props: AddCommonModalProps) {
     useWebappReadFile(props, filesInputRef, close, setTorrentData);
     useTauriReadFile(props, torrentData, setTorrentData);
 
-    const fileTree = useMemo(() => new CachedFileTree(torrentData?.[0]?.hash ?? "", -1), [torrentData]);
+    const fileTree = useMemo(() => new CachedFileTree(torrentData?.[0]?.hash ?? "", ""), [torrentData]);
     const [wantedSize, setWantedSize] = useState(0);
 
     const { data, refetch } = useFileTree("filetreebrief", fileTree);
@@ -633,7 +623,8 @@ export function AddTorrent(props: AddCommonModalProps) {
         if (torrentData === undefined) return;
 
         if (torrentData.length === 1 && torrentData[0].files != null) {
-            fileTree.parse(torrentData[0], true);
+            const { hash, name, files } = torrentData[0];
+            fileTree.parse({ id: hash, name, files }, true);
             setWantedSize(fileTree.getWantedSize());
             void refetch();
         } else {
@@ -657,32 +648,21 @@ export function AddTorrent(props: AddCommonModalProps) {
     const pathMutation = useMutateTorrentPath();
 
     const addMutation = useAddTorrent(
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        useCallback((response: any, vars: TorrentAddQueryParams) => {
-            const duplicate = response.arguments["torrent-duplicate"];
-            if (duplicate !== undefined) {
-                notifications.show({
-                    title: "Torrent already exists",
-                    message: duplicate.name,
-                    color: "green",
-                });
-            }
-            const added = response.arguments["torrent-added"];
-            if (added !== undefined) {
-                notifications.show({
-                    title: "Torrent added",
-                    message: added.name,
-                    color: "green",
-                });
-
+        useCallback((result: AddTorrentResult, vars: TorrentAddQueryParams) => {
+            notifications.show({
+                title: result.outcome === "duplicate" ? "Torrent already exists" : "Torrent added",
+                message: result.name,
+                color: "green",
+            });
+            if (result.outcome === "added") {
                 const safeName = fileSystemSafeName(vars.name ?? "_");
 
-                if (TAURI && vars.canRename && added.name != safeName) {
+                if (TAURI && vars.canRename && result.id !== undefined && result.name != safeName) {
                     pathMutation.mutate(
                         {
-                            client: vars.client,
-                            torrentId: added.id,
-                            path: added.name,
+                            backend: vars.backend,
+                            torrentId: result.id,
+                            path: result.name,
                             name: safeName,
                         },
                         {
@@ -711,7 +691,7 @@ export function AddTorrent(props: AddCommonModalProps) {
     );
     const mutateAddTrackers = useTorrentAddTrackers();
 
-    const client = useTransmissionClient();
+    const backend = useBackend();
 
     const onAdd = useCallback(() => {
         if (torrentData === undefined) return;
@@ -722,14 +702,17 @@ export function AddTorrent(props: AddCommonModalProps) {
             void Promise.all(torrentData.map(async (td) => {
                 return await addMutation.mutateAsync(
                     {
-                        client,
-                        metainfo: td.metadata,
-                        downloadDir: common.props.location.path,
-                        labels: common.props.labels,
-                        paused: !common.props.start,
-                        sequential_download: common.props.sequential,
-                        bandwidthPriority: common.props.priority,
-                        unwanted: (td.files == null || torrentData.length > 1) ? undefined : fileTree.getUnwanted(),
+                        backend,
+                        torrent: {
+                            metainfo: td.metadata,
+                            hash: td.hash,
+                            downloadDir: common.props.location.path,
+                            labels: common.props.labels,
+                            paused: !common.props.start,
+                            sequential: common.props.sequential,
+                            priority: common.props.priority,
+                            unwanted: (td.files == null || torrentData.length > 1) ? undefined : fileTree.getUnwanted(),
+                        },
                         canRename: torrentData.length == 1,
                         name: torrentName,
                         filePath: td.torrentPath,
@@ -758,7 +741,7 @@ export function AddTorrent(props: AddCommonModalProps) {
         }
         setTorrentData(undefined);
         close();
-    }, [client, torrentData, torrentName, existingTorrent, close, common, addMutation, fileTree, mutateAddTrackers, config]);
+    }, [backend, torrentData, torrentName, existingTorrent, close, common, addMutation, fileTree, mutateAddTrackers, config]);
 
     const shouldOpen = !config.values.interface.skipAddDialog && torrentData !== undefined;
     useEffect(() => {

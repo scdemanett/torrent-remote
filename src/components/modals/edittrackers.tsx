@@ -21,11 +21,12 @@ import React, { useCallback, useContext, useEffect, useMemo } from "react";
 import type { ModalState } from "./common";
 import { SaveCancelModal, TorrentsNames } from "./common";
 import { useForm } from "react-hook-form";
-import { useMutateTorrent, useTorrentDetails } from "queries";
+import { useSetTrackers, useTorrentDetails } from "queries";
 import { notifications } from "notifications";
 import { ConfigContext } from "config";
-import type { TrackerStats } from "rpc/torrent";
-import { useServerRpcVersion, useServerSelectedTorrents, useServerTorrentData } from "rpc/torrent";
+import { useCapabilities, useServerSelectedTorrents, useServerTorrentData } from "backend/context";
+import { formatTrackerTiers, parseTrackerTiers } from "backend/trackers";
+import type { TorrentId, Tracker } from "backend/types";
 import { Button } from "components/ui/button";
 import { LoadingOverlay } from "components/ui/loader";
 import { RhfTextarea } from "components/formfields";
@@ -36,11 +37,23 @@ interface FormValues {
 
 interface EditTrackersProps extends ModalState {
     /** edit only this torrent instead of every selected one */
-    torrentId?: number,
+    torrentId?: TorrentId,
+}
+
+/** The torrent's trackers as text, one per line with an empty line between tiers */
+function trackersToText(trackers: Tracker[], withTiers: boolean): string {
+    if (!withTiers) return trackers.map((t) => t.announce).join("\n");
+    const tiers = new Map<number, string[]>();
+    for (const tracker of trackers) {
+        const tier = tiers.get(tracker.tier);
+        if (tier === undefined) tiers.set(tracker.tier, [tracker.announce]);
+        else tier.push(tracker.announce);
+    }
+    return formatTrackerTiers([...tiers.entries()].sort((a, b) => a[0] - b[0]).map(([, urls]) => urls));
 }
 
 export function EditTrackers(props: EditTrackersProps) {
-    const rpcVersion = useServerRpcVersion();
+    const { trackerTiers } = useCapabilities();
     const config = useContext(ConfigContext);
     const serverData = useServerTorrentData();
     const selected = useServerSelectedTorrents();
@@ -58,53 +71,24 @@ export function EditTrackers(props: EditTrackersProps) {
         [props.torrentId, selected]);
 
     const { data: torrent, isPending } = useTorrentDetails(
-        torrentId ?? -1, torrentId !== undefined && props.opened, false, true);
+        torrentId, props.opened, false, true);
 
     const form = useForm<FormValues>({ defaultValues: { trackerList: "" } });
 
     const { reset } = form;
     useEffect(() => {
         if (torrent === undefined) return;
-        reset({
-            trackerList: rpcVersion >= 17
-                ? torrent.trackerList
-                : torrent.trackerStats.map((s: TrackerStats) => s.announce).join("\n"),
-        });
-    }, [rpcVersion, reset, torrent]);
+        reset({ trackerList: trackersToText(torrent.trackers, trackerTiers) });
+    }, [trackerTiers, reset, torrent]);
 
-    const { mutate } = useMutateTorrent();
+    const setTrackers = useSetTrackers();
 
     const onSave = useCallback(() => {
         if (torrentId === undefined || torrent === undefined) return;
-        const dedupedTrackers: string[] = [];
-        for (const tracker of form.getValues("trackerList").split("\n")) {
-            if (tracker !== "" && dedupedTrackers.includes(tracker)) continue;
-            if (tracker === "" && dedupedTrackers.length === 0) continue;
-            if (tracker === "" && dedupedTrackers[dedupedTrackers.length - 1] === "") continue;
-            dedupedTrackers.push(tracker);
-        }
-        let toAdd;
-        let toRemove;
-        if (rpcVersion < 17) {
-            const trackers = dedupedTrackers.filter((s) => s !== "");
-            const currentTrackers = Object.fromEntries(
-                torrent.trackerStats.map((s: TrackerStats) => [s.announce, s.id]));
-
-            toAdd = trackers.filter((t) => !Object.prototype.hasOwnProperty.call(currentTrackers, t));
-            toRemove = (torrent.trackerStats as TrackerStats[])
-                .filter((s: TrackerStats) => !trackers.includes(s.announce))
-                .map((s: TrackerStats) => s.id as number);
-            if (toAdd.length === 0) toAdd = undefined;
-            if (toRemove.length === 0) toRemove = undefined;
-        }
-        mutate(
+        setTrackers(
             {
                 torrentIds: targetIds,
-                fields: {
-                    trackerList: dedupedTrackers.join("\n"),
-                    trackerAdd: toAdd,
-                    trackerRemove: toRemove,
-                },
+                tiers: parseTrackerTiers(form.getValues("trackerList")),
             },
             {
                 onError: (e) => {
@@ -117,7 +101,7 @@ export function EditTrackers(props: EditTrackersProps) {
             },
         );
         props.close();
-    }, [torrentId, torrent, rpcVersion, mutate, targetIds, form, props]);
+    }, [torrentId, torrent, setTrackers, targetIds, form, props]);
 
     const addDefaultTrackers = useCallback(() => {
         let list = form.getValues("trackerList");
@@ -142,7 +126,9 @@ export function EditTrackers(props: EditTrackersProps) {
                         <TorrentsNames torrentIds={props.torrentId !== undefined ? targetIds : undefined} />
                     </div>
                     <div className="col-span-8">
-                        Tracker list, one per line, empty line between tiers
+                        {trackerTiers
+                            ? "Tracker list, one per line, empty line between tiers"
+                            : "Tracker list, one per line"}
                     </div>
                     <div className="col-span-4">
                         <Button onClick={addDefaultTrackers}>Add default list</Button>

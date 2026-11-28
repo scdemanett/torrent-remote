@@ -1,5 +1,5 @@
 /**
- * Torrent Remote - remote GUI for transmission torrent daemon
+ * Torrent Remote - remote GUI for torrent daemons
  * Copyright (C) 2023  qu1ck (mail at qu1ck.org)
  * Copyright (C) 2026  Steven Demanett
  *
@@ -21,20 +21,23 @@ import { QueryClient, useMutation, useQuery } from "@tanstack/react-query";
 import type { CachedFileTree } from "cachedfiletree";
 import { ConfigContext, ServerConfigContext } from "config";
 import { useCallback, useContext, useEffect, useMemo, useState } from "react";
-import type { SessionInfo, TorrentActionMethodsType, TorrentAddParams, TransmissionClient } from "rpc/client";
-import { useTransmissionClient } from "rpc/client";
-import type { Torrent, TorrentBase } from "rpc/torrent";
-import { processTorrent } from "rpc/torrent";
-import type { TorrentMutableFieldsType, TorrentFieldsType, TorrentAllFieldsType } from "rpc/transmission";
-const { TAURI, appWindow, isMainWindowHidden } = await import(/* webpackChunkName: "taurishim" */"taurishim");
+import type { Backend } from "backend/backend";
+import { useBackend } from "backend/context";
+import { ipsBatcher, withCountries } from "backend/geoip";
+import { ignoredTrackerPrefixesRe, trackerDisplayName } from "backend/trackers";
+import type {
+    AddTorrentParams, AddTorrentResult, SessionChanges, Torrent, TorrentAction, TorrentChanges,
+    TorrentField, TorrentId,
+} from "backend/types";
+const { TAURI, appWindow, invoke, isMainWindowHidden } = await import(/* webpackChunkName: "taurishim" */"taurishim");
 
 export const queryClient = new QueryClient();
 
 const TorrentKeys = {
     all: (server: string) => [server, "torrent"] as const,
-    listAll: (server: string, fields: TorrentFieldsType[]) =>
+    listAll: (server: string, fields: readonly TorrentField[]) =>
         [...TorrentKeys.all(server), "list", { fields }] as const,
-    details: (server: string, torrentId: number) =>
+    details: (server: string, torrentId: TorrentId | undefined) =>
         [...TorrentKeys.all(server), { torrentId }] as const,
 };
 
@@ -53,13 +56,25 @@ const BandwidthGroupKeys = {
 
 function useIgnoredTrackerPrefixesRe() {
     const config = useContext(ConfigContext);
-    return useMemo(() => new RegExp(`^(?<prefix>(${config.values.interface.ignoredTrackerPrefixes.join("|")})\\d*)\\.[^.]+\\.[^.]+$`, "i"),
+    return useMemo(() => ignoredTrackerPrefixesRe(config.values.interface.ignoredTrackerPrefixes),
         [config.values.interface.ignoredTrackerPrefixes]);
 }
 
-export function useTorrentList(enabled: boolean, fields: TorrentFieldsType[]) {
+function withTrackerName<T extends Torrent>(torrent: T, ignoredPrefixesRe: RegExp): T {
+    return { ...torrent, mainTracker: trackerDisplayName(torrent.mainTracker, ignoredPrefixesRe) };
+}
+
+/** What the Rust side needs to notice a finished download, see torrentcache.rs */
+function completionState(torrent: Torrent) {
+    if (torrent.status === "downloading") return "downloading";
+    if (torrent.status === "seeding" || torrent.status === "queuedToSeed") return "done";
+    return "other";
+}
+
+export function useTorrentList(enabled: boolean, fields: readonly TorrentField[]) {
+    const config = useContext(ConfigContext);
     const serverConfig = useContext(ServerConfigContext);
-    const client = useTransmissionClient();
+    const backend = useBackend();
 
     const [minimized, setMinimized] = useState(isMainWindowHidden);
 
@@ -96,6 +111,7 @@ export function useTorrentList(enabled: boolean, fields: TorrentFieldsType[]) {
         : serverConfig.intervals.torrents);
 
     const prefixesRe = useIgnoredTrackerPrefixesRe();
+    const serverUrl = serverConfig.connection.url;
 
     return useQuery({
         queryKey: TorrentKeys.listAll(serverConfig.name, fields),
@@ -104,16 +120,24 @@ export function useTorrentList(enabled: boolean, fields: TorrentFieldsType[]) {
         staleTime: 1000,
         enabled,
         queryFn: useCallback(async () => {
-            const torrents = await client.getTorrents(fields);
-            return await Promise.all(torrents.map(
-                async (t: TorrentBase) => await processTorrent(t, false, prefixesRe, client)));
-        }, [client, fields, prefixesRe]),
+            const torrents = await backend.getTorrents(fields);
+            if (TAURI) {
+                // finished-download detection lives on the Rust side
+                void invoke("process_torrents", {
+                    url: serverUrl,
+                    torrents: torrents.map((t) => ({ id: t.id, name: t.name, state: completionState(t) })),
+                    toast: config.values.app.toastNotifications,
+                    sound: config.values.app.toastNotificationSound,
+                });
+            }
+            return torrents.map((t) => withTrackerName(t, prefixesRe));
+        }, [backend, fields, prefixesRe, serverUrl, config]),
     });
 }
 
-export function useTorrentDetails(torrentId: number, enabled: boolean, lookupIps: boolean, disableRefetch?: boolean) {
+export function useTorrentDetails(torrentId: TorrentId | undefined, enabled: boolean, lookupIps: boolean, disableRefetch?: boolean) {
     const serverConfig = useContext(ServerConfigContext);
-    const client = useTransmissionClient();
+    const backend = useBackend();
 
     const prefixesRe = useIgnoredTrackerPrefixesRe();
 
@@ -121,22 +145,24 @@ export function useTorrentDetails(torrentId: number, enabled: boolean, lookupIps
         queryKey: TorrentKeys.details(serverConfig.name, torrentId),
         refetchInterval: disableRefetch === true ? false : 1000 * serverConfig.intervals.details,
         staleTime: 1000 * 5,
-        enabled,
+        enabled: enabled && torrentId !== undefined,
         queryFn: useCallback(async () => {
-            return await processTorrent(await client.getTorrentDetails(torrentId), TAURI && lookupIps, prefixesRe, client);
-        }, [client, torrentId, lookupIps, prefixesRe]),
+            const torrent = withTrackerName(await backend.getTorrentDetails(torrentId as TorrentId), prefixesRe);
+            if (TAURI && lookupIps) torrent.peers = await withCountries(torrent.peers);
+            return torrent;
+        }, [backend, torrentId, lookupIps, prefixesRe]),
     });
 }
 
 export interface TorrentMutationVariables {
-    torrentIds: number[],
-    fields: Partial<Record<TorrentMutableFieldsType, unknown>>,
+    torrentIds: TorrentId[],
+    changes: TorrentChanges,
 }
 
 function updateCachedTorrentFields(
     serverName: string,
-    torrentIds: number[],
-    fields: Partial<Record<TorrentMutableFieldsType | TorrentAllFieldsType, unknown>>,
+    torrentIds: TorrentId[],
+    fields: Partial<Torrent>,
 ) {
     queryClient.setQueriesData(
         {
@@ -164,7 +190,7 @@ function updateCachedTorrentFields(
                 return key.length === 3
                     && key[0] === serverName
                     && key[1] === "torrent"
-                    && torrentIds.includes((key[2] as { torrentId: number }).torrentId);
+                    && torrentIds.includes((key[2] as { torrentId: TorrentId }).torrentId);
             },
         },
         (t: Torrent | undefined) => t === undefined ? undefined : { ...t, ...fields },
@@ -173,15 +199,19 @@ function updateCachedTorrentFields(
 
 export function useMutateTorrent() {
     const serverConfig = useContext(ServerConfigContext);
-    const client = useTransmissionClient();
+    const backend = useBackend();
 
     return useMutation({
-        mutationFn: async ({ torrentIds, fields }: TorrentMutationVariables) => {
-            await client.setTorrents(torrentIds, fields);
+        mutationFn: async ({ torrentIds, changes }: TorrentMutationVariables) => {
+            await backend.setTorrents(torrentIds, changes);
         },
-        onSuccess: (_, { torrentIds, fields }: TorrentMutationVariables) => {
-            // some mutable fields like "files-unwanted" don't map directly to
-            // proper torrent fields but it's ok to have some extra entrie in the object
+        onSuccess: (_, { torrentIds, changes }: TorrentMutationVariables) => {
+            // Show the change right away, the refetch confirms it. Which files
+            // are wanted is not a property of the torrent, that comes with the refetch.
+            const fields: Partial<Torrent> & TorrentChanges = { ...changes };
+            delete fields.filesWanted;
+            delete fields.filesUnwanted;
+            delete fields.filePriority;
             updateCachedTorrentFields(serverConfig.name, torrentIds, fields);
             void queryClient.invalidateQueries({ queryKey: TorrentKeys.all(serverConfig.name) });
         },
@@ -189,19 +219,19 @@ export function useMutateTorrent() {
 }
 
 export interface TorrentPathMutationVariables {
-    client?: TransmissionClient,
-    torrentId: number,
+    backend?: Backend,
+    torrentId: TorrentId,
     path: string,
     name: string,
 }
 
 export function useMutateTorrentPath() {
     const serverConfig = useContext(ServerConfigContext);
-    const client = useTransmissionClient();
+    const currentBackend = useBackend();
 
     return useMutation({
-        mutationFn: async ({ client: queryClient, torrentId, path, name }: TorrentPathMutationVariables) => {
-            await (queryClient ?? client).torrentRenamePath(torrentId, path, name);
+        mutationFn: async ({ backend, torrentId, path, name }: TorrentPathMutationVariables) => {
+            await (backend ?? currentBackend).renamePath(torrentId, path, name);
         },
         onSuccess: (_, { torrentId, path, name }: TorrentPathMutationVariables) => {
             if (path.includes("/")) {
@@ -225,22 +255,24 @@ function useInvalidatingTorrentAction<ActionParams>(mutationFn: (params: ActionP
     }).mutate;
 }
 
-export interface TorrentAddQueryParams extends TorrentAddParams {
-    client: TransmissionClient,
+export interface TorrentAddQueryParams {
+    /** Captured by the caller so a batch keeps going to the same server */
+    backend: Backend,
+    torrent: AddTorrentParams,
     canRename: boolean,
     name?: string,
     filePath?: string,
 }
 
-export function useAddTorrent(onSuccess: (response: unknown, vars: TorrentAddQueryParams) => void, onError: (e: Error) => void) {
+export function useAddTorrent(onSuccess: (result: AddTorrentResult, vars: TorrentAddQueryParams) => void, onError: (e: Error) => void) {
     const serverConfig = useContext(ServerConfigContext);
 
     return useMutation({
-        mutationFn: async (params: TorrentAddQueryParams) => {
-            return await params.client.torrentAdd(params);
+        mutationFn: async ({ backend, torrent }: TorrentAddQueryParams) => {
+            return await backend.addTorrent(torrent);
         },
-        onSuccess: (response: unknown, vars: TorrentAddQueryParams) => {
-            onSuccess(response, vars);
+        onSuccess: (result: AddTorrentResult, vars: TorrentAddQueryParams) => {
+            onSuccess(result, vars);
             void queryClient.invalidateQueries({ queryKey: TorrentKeys.all(serverConfig.name) });
         },
         onError,
@@ -248,44 +280,53 @@ export function useAddTorrent(onSuccess: (response: unknown, vars: TorrentAddQue
 }
 
 export function useRemoveTorrents() {
-    const client = useTransmissionClient();
+    const backend = useBackend();
 
     return useInvalidatingTorrentAction(
-        async ({ torrentIds, deleteData }: { torrentIds: number[], deleteData: boolean }) => {
-            await client.torrentRemove(torrentIds, deleteData);
+        async ({ torrentIds, deleteData }: { torrentIds: TorrentId[], deleteData: boolean }) => {
+            await backend.removeTorrents(torrentIds, deleteData);
         });
 }
 
 export function useTorrentAction() {
-    const client = useTransmissionClient();
+    const backend = useBackend();
 
     return useInvalidatingTorrentAction(
-        async ({ method, torrentIds }: { method: TorrentActionMethodsType, torrentIds: number[] }) => {
-            await client.torrentAction(method, torrentIds);
+        async ({ action, torrentIds }: { action: TorrentAction, torrentIds: TorrentId[] }) => {
+            await backend.torrentAction(action, torrentIds);
         });
 }
 
 export function useTorrentChangeDirectory() {
-    const client = useTransmissionClient();
+    const backend = useBackend();
 
     return useInvalidatingTorrentAction(
-        async ({ torrentIds, location, move }: { torrentIds: number[], location: string, move: boolean }) => {
-            await client.torrentMove(torrentIds, location, move);
+        async ({ torrentIds, location, move }: { torrentIds: TorrentId[], location: string, move: boolean }) => {
+            await backend.moveTorrents(torrentIds, location, move);
         });
 }
 
 export function useTorrentAddTrackers() {
-    const client = useTransmissionClient();
+    const backend = useBackend();
 
     return useInvalidatingTorrentAction(
-        async ({ torrentId, trackers }: { torrentId: number, trackers: string[] }) => {
-            await client.addTrackers(torrentId, trackers);
+        async ({ torrentId, trackers }: { torrentId: TorrentId, trackers: string[] }) => {
+            await backend.addTrackers(torrentId, [trackers]);
+        });
+}
+
+export function useSetTrackers() {
+    const backend = useBackend();
+
+    return useInvalidatingTorrentAction(
+        async ({ torrentIds, tiers }: { torrentIds: TorrentId[], tiers: string[][] }) => {
+            await backend.setTrackers(torrentIds, tiers);
         });
 }
 
 export function useSession(enabled: boolean) {
     const serverConfig = useContext(ServerConfigContext);
-    const client = useTransmissionClient();
+    const backend = useBackend();
 
     return useQuery({
         queryKey: SessionKeys.all(serverConfig.name),
@@ -293,32 +334,32 @@ export function useSession(enabled: boolean) {
         staleTime: 1000 * 60,
         enabled,
         queryFn: useCallback(async () => {
-            return await client.getSession();
-        }, [client]),
+            return await backend.getSession();
+        }, [backend]),
     });
 }
 
 export function useSessionFull(enabled: boolean) {
     const serverConfig = useContext(ServerConfigContext);
-    const client = useTransmissionClient();
+    const backend = useBackend();
 
     return useQuery({
         queryKey: SessionKeys.full(serverConfig.name),
         staleTime: 1000 * 60,
         enabled,
         queryFn: useCallback(async () => {
-            return await client.getSessionFull();
-        }, [client]),
+            return await backend.getSettings();
+        }, [backend]),
     });
 }
 
 export function useMutateSession() {
     const serverConfig = useContext(ServerConfigContext);
-    const client = useTransmissionClient();
+    const backend = useBackend();
 
     return useMutation({
-        mutationFn: async (session: SessionInfo) => {
-            await client.setSession(session);
+        mutationFn: async (changes: SessionChanges) => {
+            await backend.setSession(changes);
         },
         onSuccess: () => {
             void queryClient.invalidateQueries({ queryKey: SessionKeys.all(serverConfig.name) });
@@ -328,7 +369,7 @@ export function useMutateSession() {
 
 export function useSessionStats(enabled: boolean) {
     const serverConfig = useContext(ServerConfigContext);
-    const client = useTransmissionClient();
+    const backend = useBackend();
 
     return useQuery({
         queryKey: SessionStatsKeys.all(serverConfig.name),
@@ -336,8 +377,8 @@ export function useSessionStats(enabled: boolean) {
         staleTime: 1000 * 60,
         enabled,
         queryFn: useCallback(async () => {
-            return await client.getSessionStats();
-        }, [client]),
+            return await backend.getSessionStats();
+        }, [backend]),
     });
 }
 
@@ -352,25 +393,25 @@ export function useRemoveTestPortQuery() {
 
 export function useTestPort(enabled: boolean) {
     const serverConfig = useContext(ServerConfigContext);
-    const client = useTransmissionClient();
+    const backend = useBackend();
 
     return useQuery({
         queryKey: TestPortKey(serverConfig.name),
         staleTime: 1,
         enabled,
         queryFn: useCallback(async () => {
-            return await client.testPort();
-        }, [client]),
+            return await backend.testPort();
+        }, [backend]),
     });
 }
 
 export function useUpdateBlocklist() {
     const serverConfig = useContext(ServerConfigContext);
-    const client = useTransmissionClient();
+    const backend = useBackend();
 
     return useMutation<number, Error>({
         mutationFn: async () => {
-            return await client.updateBlocklist();
+            return await backend.updateBlocklist();
         },
         onSuccess: () => {
             void queryClient.refetchQueries({ queryKey: SessionKeys.full(serverConfig.name) });
@@ -380,15 +421,15 @@ export function useUpdateBlocklist() {
 
 export function useBandwidthGroups(enabled: boolean) {
     const serverConfig = useContext(ServerConfigContext);
-    const client = useTransmissionClient();
+    const backend = useBackend();
 
     return useQuery({
         queryKey: BandwidthGroupKeys.all(serverConfig.name),
         staleTime: 1000 * 60,
         enabled,
         queryFn: useCallback(async () => {
-            return await client.getBandwidthGroups();
-        }, [client]),
+            return await backend.getBandwidthGroups();
+        }, [backend]),
     });
 }
 
@@ -413,14 +454,12 @@ export function refreshFileTree(name: string) {
 }
 
 export function useIpLookup(ip: string) {
-    const client = useTransmissionClient();
-
     return useQuery({
         queryKey: ["ips", ip],
         staleTime: Infinity,
         gcTime: 10 * 60 * 1000,
         queryFn: async () => {
-            return await client.ipsBatcher.fetch(ip);
+            return await ipsBatcher.fetch(ip);
         },
     });
 }

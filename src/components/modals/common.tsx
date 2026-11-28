@@ -22,7 +22,8 @@ import { ConfigContext, ServerConfigContext } from "config";
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { pathMapFromServer, pathMapToServer } from "trutil";
 import * as Icon from "react-bootstrap-icons";
-import { useServerSelectedTorrents, useServerTorrentData } from "rpc/torrent";
+import { useServerSelectedTorrents, useServerTorrentData } from "backend/context";
+import type { TorrentId } from "backend/types";
 import { useHotkeysContext } from "hotkeys";
 import { cn } from "lib/utils";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "components/ui/dialog";
@@ -193,7 +194,7 @@ export function LimitedNamesList({ names, limit }: { names: string[], limit?: nu
     </>;
 }
 
-export function TorrentsNames(props: { torrentIds?: number[] }) {
+export function TorrentsNames(props: { torrentIds?: TorrentId[] }) {
     const serverData = useServerTorrentData();
     const serverSelected = useServerSelectedTorrents();
     const { torrentIds } = props;
@@ -366,7 +367,9 @@ export function TorrentLabels(props: TorrentLabelsProps) {
 
     const initialLabelset = useMemo(() => {
         const labels = new Set<string>(config.values.interface.preconfiguredLabels);
-        serverData.torrents.forEach((t) => t.labels?.forEach((l: string) => labels.add(l)));
+        for (const t of serverData.torrents) {
+            t.labels.forEach((l) => labels.add(l));
+        }
 
         return Array.from(labels).sort();
     }, [config, serverData.torrents]);

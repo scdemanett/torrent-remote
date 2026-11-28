@@ -41,17 +41,43 @@ npm run tauri-dev
 
 ## Checks
 
-CI runs eslint on `src/` and clippy on `src-tauri/` for every push and pull request, and
-reports problems as review comments. Run them locally before you push:
+CI runs eslint, the type checker and the tests on `src/`, and clippy and the tests on
+`src-tauri/`, for every push and pull request. Lint problems are reported as review comments.
+Run them locally before you push:
 
 ```
 npx eslint src/
-npx tsc --noEmit -p .
-cd src-tauri && cargo clippy --all-targets
+npm run typecheck
+npm test
+cd src-tauri && cargo clippy --all-targets && cargo test
 ```
 
-Clippy needs `src-tauri/dbip.mmdb` and a `dist/` folder to exist. An empty file and an empty
-folder are enough.
+Clippy and `cargo test` need `src-tauri/dbip.mmdb` and a `dist/` folder to exist. An empty file
+and an empty folder are enough.
+
+## Tests
+
+Frontend tests are `*.test.ts` files next to the code they cover and run with
+[Vitest](https://vitest.dev/) (`npm run test-watch` reruns them as you edit). Logic is tested,
+layout is not: if a component has logic worth a test, move it into a plain function first.
+
+Rust tests live in a `tests` module at the end of the file they cover.
+
+## Supporting another torrent daemon
+
+The UI works with its own data model (`src/backend/types.ts`) and reaches a server only through
+the `Backend` interface (`src/backend/backend.ts`). Each daemon has a folder under
+`src/backend/` with two files:
+
+- `mapping.ts`: pure functions between the daemon's API payloads and the model. Tested with
+  hand-written payloads in `src/test/fixtures/`.
+- `backend.ts`: the `Backend` implementation. Tested against `src/test/fakeserver.ts`, which
+  records the requests it gets.
+
+What a daemon can not do is declared in its `Capabilities`, the UI hides those parts. Register
+the class in `src/backend/index.ts`, add the daemon's default port and path to `URL_DEFAULTS`
+in `src/components/modals/settings.tsx`, and give the background poller in
+`src-tauri/src/poller.rs` a module that lists torrents with their state.
 
 ## Commit messages
 

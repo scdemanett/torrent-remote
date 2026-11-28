@@ -1,0 +1,495 @@
+/**
+ * Torrent Remote - remote GUI for torrent daemons
+ * Copyright (C) 2026  Steven Demanett
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+import { Buffer } from "buffer";
+import type { ServerConnection } from "config";
+import type { Backend } from "../backend";
+import { ApiError, NoCapabilities, UnsupportedError } from "../backend";
+import type { HttpSend } from "../http";
+import { connectionHostname, httpError, httpSender } from "../http";
+import type {
+    AddTorrentParams, AddTorrentResult, BandwidthGroup, Capabilities, SessionChanges, SessionSettings,
+    SessionState, SessionStatistics, Torrent, TorrentAction, TorrentChanges, TorrentDetails, TorrentId,
+} from "../types";
+import type { Raw } from "./mapping";
+import {
+    capabilitiesFromRaw, detailsFromRaw, FilePriority, filePriorityToRaw, limitToRaw, sessionChangesToRaw,
+    sessionStateFromRaw, settingsFromRaw, statsFromRaw, torrentFromRaw, versionAtLeast,
+} from "./mapping";
+
+type Params = Record<string, string | number | boolean>;
+
+const KB = 1024;
+
+function hashes(ids: TorrentId[]): string {
+    return ids.join("|");
+}
+
+function sleep(ms: number) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Talks to qBittorrent's WebUI API (v2). The server's address is the one the
+ * web interface is opened at, e.g. http://host:8080.
+ */
+export class QBittorrentBackend implements Backend {
+    readonly kind = "qbittorrent";
+    readonly hostname: string;
+    capabilities: Capabilities = NoCapabilities;
+
+    private readonly base: string;
+    private readonly origin: string;
+    private readonly username: string;
+    private readonly password: string;
+    private readonly send: HttpSend;
+
+    private version = "";
+    private apiVersion = "";
+    private preferences: Raw = {};
+    /** server_state of sync/maindata, merged over time */
+    private serverState: Raw = {};
+    /** response id of the last sync/maindata call, the next one only returns changes */
+    private syncId = 0;
+
+    constructor(connection: ServerConnection, send?: HttpSend) {
+        this.base = connection.url.replace(/\/+$/, "").replace(/\/api\/v2$/, "");
+        this.username = connection.username;
+        this.password = connection.password;
+        this.hostname = connectionHostname(connection);
+        this.send = send ?? httpSender(connection);
+        try {
+            this.origin = new URL(this.base).origin;
+        } catch {
+            this.origin = this.base;
+        }
+    }
+
+    private async request(method: "GET" | "POST", path: string, body?: URLSearchParams | FormData): Promise<Response> {
+        return await this.send({
+            url: `${this.base}/api/v2/${path}`,
+            method,
+            // The server refuses requests whose origin is not its own address
+            // (its CSRF protection), a web view's origin never is.
+            headers: { Origin: this.origin, Referer: `${this.base}/` },
+            body,
+        });
+    }
+
+    private async login() {
+        const response = await this.request("POST", "auth/login", new URLSearchParams({
+            username: this.username,
+            password: this.password,
+        }));
+        const text = response.ok ? await response.text() : "";
+        // a wrong password is answered with 401 since API 2.14.0, with "Fails." before
+        if (response.status === 401 || text.trim() === "Fails.") {
+            throw new ApiError("Login failed: wrong user name or password");
+        }
+        if (response.status === 403) {
+            throw new ApiError("Login refused: too many failed attempts, this address is banned for now");
+        }
+        if (!response.ok) throw httpError(response);
+        // the session cookie is kept by the http client
+    }
+
+    /** Sends a request, logging in first if the server asks for it */
+    private async call(method: "GET" | "POST", path: string, params?: Params | FormData): Promise<Response> {
+        const build = (): [string, URLSearchParams | FormData | undefined] => {
+            if (params instanceof FormData) return [path, params];
+            const search = new URLSearchParams();
+            for (const [key, value] of Object.entries(params ?? {})) search.set(key, String(value));
+            if (method === "GET") {
+                const query = search.toString();
+                return [query === "" ? path : `${path}?${query}`, undefined];
+            }
+            return [path, search];
+        };
+
+        let response = await this.request(method, ...build());
+        if (response.status === 403) {
+            // not logged in, or the session expired
+            await this.login();
+            response = await this.request(method, ...build());
+        }
+        if (!response.ok) {
+            const message = (await response.text().catch(() => "")).trim();
+            if (response.status === 409 || response.status === 400 || response.status === 404) {
+                throw new ApiError(message !== "" ? message : `Request failed (${response.status})`);
+            }
+            console.log(response);
+            throw httpError(response);
+        }
+        return response;
+    }
+
+    private async getJson<T = Raw>(path: string, params?: Params): Promise<T> {
+        const response = await this.call("GET", path, params);
+        return await response.json() as T;
+    }
+
+    private async getText(path: string): Promise<string> {
+        return (await (await this.call("GET", path)).text()).trim();
+    }
+
+    private async post(path: string, params?: Params | FormData) {
+        await this.call("POST", path, params);
+    }
+
+    private apiAtLeast(version: string) {
+        return versionAtLeast(this.apiVersion, version);
+    }
+
+    /** Fetches what changed in the server's state since the last call */
+    private async syncServerState() {
+        const data = await this.getJson("sync/maindata", { rid: this.syncId });
+        if (typeof data.rid === "number") this.syncId = data.rid;
+        this.serverState = data.full_update === true
+            ? { ...data.server_state }
+            : { ...this.serverState, ...data.server_state };
+    }
+
+    private async fetchPreferences() {
+        this.preferences = await this.getJson("app/preferences");
+    }
+
+    async getSession(): Promise<SessionState> {
+        if (this.apiVersion === "") {
+            this.version = await this.getText("app/version");
+            this.apiVersion = await this.getText("app/webapiVersion");
+            this.capabilities = capabilitiesFromRaw(this.apiVersion);
+            await this.fetchPreferences();
+        }
+        await this.syncServerState();
+        return sessionStateFromRaw(this.version, this.apiVersion, this.preferences, this.serverState);
+    }
+
+    async getSettings(): Promise<SessionSettings> {
+        if (this.apiVersion === "") await this.getSession();
+        await this.fetchPreferences();
+        await this.syncServerState();
+        return settingsFromRaw(this.version, this.apiVersion, this.preferences, this.serverState);
+    }
+
+    async setSession(changes: SessionChanges) {
+        if (this.apiVersion === "") await this.getSession();
+
+        const preferences = sessionChangesToRaw(changes, this.preferences);
+        if (Object.keys(preferences).length > 0) {
+            await this.post("app/setPreferences", { json: JSON.stringify(preferences) });
+            await this.fetchPreferences();
+        }
+
+        if (changes.altSpeedEnabled !== undefined) {
+            // there is only a toggle, so look at what the mode is right now
+            const mode = await this.getText("transfer/speedLimitsMode");
+            if ((mode === "1") !== changes.altSpeedEnabled) {
+                await this.post("transfer/toggleSpeedLimitsMode");
+            }
+            this.serverState = { ...this.serverState, use_alt_speed_limits: changes.altSpeedEnabled };
+        }
+    }
+
+    async getSessionStats(): Promise<SessionStatistics> {
+        await this.syncServerState();
+        return statsFromRaw(this.serverState);
+    }
+
+    async getTorrents(): Promise<Torrent[]> {
+        const torrents = await this.getJson<Raw[]>("torrents/info");
+        return torrents.map(torrentFromRaw);
+    }
+
+    private async getRawTorrents(ids: TorrentId[]): Promise<Raw[]> {
+        return await this.getJson<Raw[]>("torrents/info", { hashes: hashes(ids) });
+    }
+
+    async getTorrentDetails(id: TorrentId): Promise<TorrentDetails> {
+        const [infos, properties, trackers, files, pieceStates, peers] = await Promise.all([
+            this.getRawTorrents([id]),
+            this.getJson("torrents/properties", { hash: id }),
+            this.getJson<Raw[]>("torrents/trackers", { hash: id }),
+            this.getJson<Raw[]>("torrents/files", { hash: id }),
+            this.getJson<number[]>("torrents/pieceStates", { hash: id }),
+            this.getJson("sync/torrentPeers", { hash: id, rid: 0 }),
+        ]);
+        if (infos.length < 1) {
+            throw new ApiError(`Torrent ${id} was not found`);
+        }
+        return detailsFromRaw({
+            info: infos[0],
+            properties,
+            trackers,
+            files,
+            pieceStates,
+            peers: (peers.peers ?? {}) as Record<string, Raw>,
+        });
+    }
+
+    async setTorrents(ids: TorrentId[], changes: TorrentChanges) {
+        if (ids.length === 0) return;
+        const all = hashes(ids);
+
+        if (changes.labels !== undefined) {
+            // labels are tags here; an empty list of tags to remove means all of them
+            await this.post("torrents/removeTags", { hashes: all, tags: "" });
+            if (changes.labels.length > 0) {
+                await this.post("torrents/addTags", { hashes: all, tags: changes.labels.join(",") });
+            }
+        }
+
+        if (changes.downloadLimited !== undefined || changes.downloadLimit !== undefined) {
+            await this.setSpeedLimit("setDownloadLimit", "dl_limit", ids, changes.downloadLimited, changes.downloadLimit);
+        }
+        if (changes.uploadLimited !== undefined || changes.uploadLimit !== undefined) {
+            await this.setSpeedLimit("setUploadLimit", "up_limit", ids, changes.uploadLimited, changes.uploadLimit);
+        }
+
+        const shareLimits = changes.seedRatioMode !== undefined || changes.seedRatioLimit !== undefined
+            || changes.seedIdleMode !== undefined || changes.seedIdleLimit !== undefined;
+        if (changes.sequential !== undefined || shareLimits) {
+            const current = await this.getRawTorrents(ids);
+            if (changes.sequential !== undefined) {
+                // there is only a toggle
+                const toToggle = current.filter((t) => (t.seq_dl === true) !== changes.sequential).map((t) => t.hash as string);
+                if (toToggle.length > 0) {
+                    await this.post("torrents/toggleSequentialDownload", { hashes: hashes(toToggle) });
+                }
+            }
+            if (shareLimits) {
+                for (const torrent of current) await this.setShareLimits(torrent, changes);
+            }
+        }
+
+        const files = changes.filesWanted !== undefined || changes.filesUnwanted !== undefined
+            || changes.filePriority !== undefined;
+        if (files) await this.setFiles(ids[0], changes);
+    }
+
+    private async setSpeedLimit(
+        endpoint: string, field: string, ids: TorrentId[], limited: boolean | undefined, limit: number | undefined,
+    ) {
+        if (limited === false) {
+            await this.post(`torrents/${endpoint}`, { hashes: hashes(ids), limit: 0 });
+        } else if (limit !== undefined) {
+            await this.post(`torrents/${endpoint}`, { hashes: hashes(ids), limit: limit * KB });
+        } else {
+            // turned on without a value: nothing to do for torrents that have one
+            const unlimited = (await this.getRawTorrents(ids)).filter((t) => !(t[field] > 0));
+            if (unlimited.length > 0) throw new ApiError("A speed limit is needed to turn limiting on");
+        }
+    }
+
+    /** All limits have to be sent together, so the ones that do not change are taken from the torrent */
+    private async setShareLimits(torrent: Raw, changes: TorrentChanges) {
+        const current = torrentFromRaw(torrent);
+        const params: Params = {
+            hashes: torrent.hash as string,
+            ratioLimit: limitToRaw(
+                changes.seedRatioMode ?? current.seedRatioMode,
+                changes.seedRatioLimit ?? current.seedRatioLimit),
+            seedingTimeLimit: torrent.seeding_time_limit ?? -2,
+            inactiveSeedingTimeLimit: limitToRaw(
+                changes.seedIdleMode ?? current.seedIdleMode,
+                changes.seedIdleLimit ?? current.seedIdleLimit),
+        };
+        // required since API 2.12.0 and 2.15.3, ignored before
+        params.shareLimitAction = torrent.share_limit_action ?? "Default";
+        params.shareLimitsMode = torrent.share_limits_mode ?? "Default";
+        await this.post("torrents/setShareLimits", params);
+    }
+
+    private async setFiles(id: TorrentId, changes: TorrentChanges) {
+        const files = await this.getJson<Raw[]>("torrents/files", { hash: id });
+        const priorityOf = (index: number) => files[index]?.priority as number | undefined;
+        const setPriority = async (indexes: number[], priority: number) => {
+            if (indexes.length === 0) return;
+            await this.post("torrents/filePrio", { hash: id, id: indexes.join("|"), priority });
+        };
+
+        if (changes.filesUnwanted !== undefined) {
+            await setPriority(changes.filesUnwanted, FilePriority.skip);
+        }
+        if (changes.filesWanted !== undefined) {
+            // files that are wanted already keep their priority
+            await setPriority(
+                changes.filesWanted.filter((i) => priorityOf(i) === FilePriority.skip), FilePriority.normal);
+        }
+        if (changes.filePriority !== undefined) {
+            // a priority can not be remembered for a file that is not downloaded
+            await setPriority(
+                changes.filePriority.indexes.filter((i) => priorityOf(i) !== FilePriority.skip),
+                filePriorityToRaw(changes.filePriority.priority));
+        }
+    }
+
+    async torrentAction(action: TorrentAction, ids: TorrentId[]) {
+        const all = { hashes: hashes(ids) };
+        // "resume" and "pause" were renamed in qBittorrent 5.0
+        const renamed = this.apiAtLeast("2.11.0");
+        switch (action) {
+            case "start":
+                await this.post("torrents/setForceStart", { ...all, value: false });
+                await this.post(renamed ? "torrents/start" : "torrents/resume", all);
+                break;
+            case "startNow":
+                await this.post("torrents/setForceStart", { ...all, value: true });
+                break;
+            case "stop":
+                await this.post(renamed ? "torrents/stop" : "torrents/pause", all);
+                break;
+            case "verify":
+                await this.post("torrents/recheck", all);
+                break;
+            case "reannounce":
+                await this.post("torrents/reannounce", all);
+                break;
+            case "queueTop":
+                await this.post("torrents/topPrio", all);
+                break;
+            case "queueBottom":
+                await this.post("torrents/bottomPrio", all);
+                break;
+            case "queueUp":
+                await this.post("torrents/increasePrio", all);
+                break;
+            case "queueDown":
+                await this.post("torrents/decreasePrio", all);
+                break;
+        }
+    }
+
+    async removeTorrents(ids: TorrentId[], deleteData: boolean) {
+        await this.post("torrents/delete", { hashes: hashes(ids), deleteFiles: deleteData });
+    }
+
+    async moveTorrents(ids: TorrentId[], location: string) {
+        // the data is always moved along
+        await this.post("torrents/setLocation", { hashes: hashes(ids), location });
+    }
+
+    async renamePath(id: TorrentId, path: string, name: string) {
+        const files = await this.getJson<Raw[]>("torrents/files", { hash: id });
+        const names = files.map((f) => (f.name as string).replace(/\\/g, "/"));
+        const parent = path.includes("/") ? path.substring(0, path.lastIndexOf("/") + 1) : "";
+        const newPath = parent + name;
+
+        if (parent === "") {
+            // the top level entry is how the torrent is called
+            await this.post("torrents/rename", { hash: id, name });
+        }
+        if (names.includes(path)) {
+            await this.post("torrents/renameFile", { hash: id, oldPath: path, newPath });
+        } else if (names.some((n) => n.startsWith(path + "/"))) {
+            await this.post("torrents/renameFolder", { hash: id, oldPath: path, newPath });
+        } else if (parent !== "") {
+            throw new ApiError(`${path} is not part of the torrent`);
+        }
+    }
+
+    private async waitForTorrent(id: TorrentId): Promise<Raw | undefined> {
+        // a torrent that was just added takes a moment to show up
+        for (let attempt = 0; attempt < 10; attempt++) {
+            const [torrent] = await this.getRawTorrents([id]);
+            if (torrent !== undefined) return torrent;
+            await sleep(300);
+        }
+        return undefined;
+    }
+
+    async addTorrent(params: AddTorrentParams): Promise<AddTorrentResult> {
+        const id = params.hash !== undefined && params.hash !== "" ? params.hash.toLowerCase() : undefined;
+        const unwanted = params.unwanted ?? [];
+        // files can only be deselected once the torrent is there, so it must not start before that
+        const startLater = unwanted.length > 0 && id !== undefined && !params.paused;
+        const stopped = String(params.paused || startLater);
+
+        const form = new FormData();
+        if (params.metainfo !== undefined) {
+            const bytes = new Uint8Array(Buffer.from(params.metainfo, "base64"));
+            form.append("torrents", new Blob([bytes], { type: "application/x-bittorrent" }), "torrent.torrent");
+        } else {
+            form.append("urls", params.url ?? "");
+        }
+        if (params.downloadDir !== "") {
+            form.append("savepath", params.downloadDir);
+            // otherwise automatic torrent management puts it in the category's folder
+            form.append("autoTMM", "false");
+        }
+        if (params.labels.length > 0) form.append("tags", params.labels.join(","));
+        // "paused" was renamed to "stopped" in qBittorrent 5.0
+        form.append("stopped", stopped);
+        form.append("paused", stopped);
+        form.append("sequentialDownload", String(params.sequential));
+
+        const response = await this.call("POST", "torrents/add", form);
+        const text = (await response.text()).trim();
+        if (text === "Fails.") {
+            throw new ApiError("The server did not accept the torrent, it may be invalid or already added");
+        }
+
+        const added = id !== undefined ? await this.waitForTorrent(id) : undefined;
+        if (added !== undefined && unwanted.length > 0) {
+            await this.post("torrents/filePrio", { hash: id as string, id: unwanted.join("|"), priority: FilePriority.skip });
+            if (startLater) await this.torrentAction("start", [id as string]);
+        }
+
+        return { outcome: "added", id, name: (added?.name ?? "") as string };
+    }
+
+    async addTrackers(id: TorrentId, tiers: string[][]) {
+        const urls = tiers.flat();
+        if (urls.length === 0) return;
+        // trackers the torrent has already are skipped by the server
+        await this.post("torrents/addTrackers", { hash: id, urls: urls.join("\n") });
+    }
+
+    async setTrackers(ids: TorrentId[], tiers: string[][]) {
+        const wanted = tiers.flat();
+        for (const id of ids) {
+            const trackers = await this.getJson<Raw[]>("torrents/trackers", { hash: id });
+            const current = trackers
+                .map((t) => t.url as string)
+                .filter((url) => !url.startsWith("** ["));
+            const toRemove = current.filter((url) => !wanted.includes(url));
+            const toAdd = wanted.filter((url) => !current.includes(url));
+            if (toRemove.length > 0) {
+                await this.post("torrents/removeTrackers", { hash: id, urls: toRemove.join("|") });
+            }
+            if (toAdd.length > 0) {
+                await this.post("torrents/addTrackers", { hash: id, urls: toAdd.join("\n") });
+            }
+        }
+    }
+
+    async testPort(): Promise<boolean> {
+        return await Promise.reject(new UnsupportedError("Testing the port"));
+    }
+
+    async updateBlocklist(): Promise<number> {
+        return await Promise.reject(new UnsupportedError("A blocklist"));
+    }
+
+    async getBandwidthGroups(): Promise<BandwidthGroup[]> {
+        return await Promise.resolve([]);
+    }
+
+    async setBandwidthGroup(): Promise<void> {
+        await Promise.reject(new UnsupportedError("Bandwidth groups"));
+    }
+}

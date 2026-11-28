@@ -99,7 +99,7 @@ export const ServerTabs = React.forwardRef<ServerTabsRef, ServerTabsProps>(funct
 
     const openTab = useCallback((name: string) => {
         if (tabs.openTabs.includes(name)) return;
-        props.clientManager.open(name, config.values.app.toastNotifications, config.values.app.toastNotificationSound);
+        props.clientManager.open(name);
         setCurrentServer(config.getServer(name));
         setTabs({ ...tabs, openTabs: [...tabs.openTabs, name], currentTab: tabs.openTabs.length });
     }, [tabs, props.clientManager, setCurrentServer, config]);
@@ -140,7 +140,7 @@ export const ServerTabs = React.forwardRef<ServerTabsRef, ServerTabsProps>(funct
         tabs.openTabs.forEach((serverName) => {
             props.clientManager.close(serverName);
             if (servers.find((s) => s.name === serverName) !== undefined) {
-                props.clientManager.open(serverName, config.values.app.toastNotifications, config.values.app.toastNotificationSound);
+                props.clientManager.open(serverName);
                 newOpenTabs.push(serverName);
                 if (serverName === tabs.openTabs[tabs.currentTab]) {
                     newCurrentTab = newOpenTabs.length - 1;

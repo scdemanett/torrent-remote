@@ -26,6 +26,7 @@ import { AddMagnet, AddTorrent } from "./add";
 import { DaemonSettingsModal } from "./daemon";
 import { EditTorrent } from "./edittorrent";
 import type { ServerTabsRef } from "components/servertabs";
+import type { TorrentId } from "backend/types";
 import { EditTrackers } from "./edittrackers";
 const { TAURI, appWindow } = await import(/* webpackChunkName: "taurishim" */"taurishim");
 
@@ -37,7 +38,7 @@ export interface ModalCallbacks {
     addTorrent: () => void,
     daemonSettings: () => void,
     /** with a torrent id, edits only that torrent; otherwise all selected */
-    editTrackers: (torrentId?: number) => void,
+    editTrackers: (torrentId?: TorrentId) => void,
     editTorrent: () => void,
 }
 
@@ -80,8 +81,8 @@ const ServerModals = React.forwardRef<ModalCallbacks, ServerModalsProps>(functio
     const [showDaemonSettingsModal, openDaemonSettingsModal, closeDaemonSettingsModal] = usePausingModalState(props.runUpdates);
     const [showEditTrackersModal, openEditTrackersModal, closeEditTrackersModal] = usePausingModalState(props.runUpdates);
     const [showEditTorrentModal, openEditTorrentModal, closeEditTorrentModal] = usePausingModalState(props.runUpdates);
-    const [editTrackersTorrentId, setEditTrackersTorrentId] = useState<number>();
-    const openEditTrackers = useCallback((torrentId?: number) => {
+    const [editTrackersTorrentId, setEditTrackersTorrentId] = useState<TorrentId>();
+    const openEditTrackers = useCallback((torrentId?: TorrentId) => {
         setEditTrackersTorrentId(torrentId);
         openEditTrackersModal();
     }, [openEditTrackersModal]);

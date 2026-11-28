@@ -22,7 +22,7 @@ import type { ModalState } from "./common";
 import { HkModal, TorrentLocation, TorrentsNames, useTorrentLocation } from "./common";
 import { useTorrentChangeDirectory } from "queries";
 import { notifications } from "notifications";
-import { useServerSelectedTorrents, useServerTorrentData } from "rpc/torrent";
+import { useCapabilities, useServerSelectedTorrents, useServerTorrentData } from "backend/context";
 import { Button } from "components/ui/button";
 import { CheckboxField } from "components/ui/fields";
 import { Separator } from "components/ui/separator";
@@ -31,6 +31,8 @@ export function MoveModal(props: ModalState) {
     const serverData = useServerTorrentData();
     const serverSelected = useServerSelectedTorrents();
     const [moveData, setMoveData] = useState<boolean>(true);
+    // some servers always move the data along
+    const { moveWithoutData } = useCapabilities();
 
     const location = useTorrentLocation();
     const { setPath, addPath } = location;
@@ -42,7 +44,7 @@ export function MoveModal(props: ModalState) {
             {
                 torrentIds: Array.from(serverSelected),
                 location: location.path,
-                move: moveData,
+                move: moveData || !moveWithoutData,
             },
             {
                 onSuccess: () => {
@@ -59,7 +61,7 @@ export function MoveModal(props: ModalState) {
         );
 
         props.close();
-    }, [changeDirectory, serverSelected, location.path, moveData, props, addPath]);
+    }, [changeDirectory, serverSelected, location.path, moveData, moveWithoutData, props, addPath]);
 
     const calculateInitialLocation = useCallback(() => {
         const [id] = [...serverSelected];
@@ -83,12 +85,14 @@ export function MoveModal(props: ModalState) {
                 <div className="mb-2">Enter new location for</div>
                 <TorrentsNames />
                 <TorrentLocation {...location} focusPath />
-                <CheckboxField
-                    label="Move torrent data to new location"
-                    checked={moveData}
-                    onChange={setMoveData}
-                    className="my-4"
-                />
+                {moveWithoutData
+                    ? <CheckboxField
+                        label="Move torrent data to new location"
+                        checked={moveData}
+                        onChange={setMoveData}
+                        className="my-4"
+                    />
+                    : <div className="my-4" />}
                 <Separator className="my-1.5" />
                 <div className="flex justify-center gap-2">
                     <Button onClick={onMove}>Move</Button>

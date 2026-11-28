@@ -25,8 +25,8 @@ import { SaveCancelModal } from "./common";
 import { queryClient, useMutateSession, useRemoveTestPortQuery, useSessionFull, useTestPort, useUpdateBlocklist } from "queries";
 import type { UseFormReturn } from "react-hook-form";
 import { useForm } from "react-hook-form";
-import type { SessionInfo } from "rpc/client";
-import type { BandwidthGroup } from "rpc/torrent";
+import type { BandwidthGroup, SessionSettings } from "backend/types";
+import { useCapabilities } from "backend/context";
 import { notifications } from "notifications";
 import type { InterfaceFormValues } from "./interfacepanel";
 import { InterfaceSettigsPanel } from "./interfacepanel";
@@ -43,7 +43,7 @@ const { TAURI } = await import(/* webpackChunkName: "taurishim" */"taurishim");
 
 interface FormValues extends InterfaceFormValues {
     intervals: ServerConfig["intervals"],
-    session?: SessionInfo,
+    session?: SessionSettings,
     bandwidthGroups?: BandwidthGroup[],
 }
 
@@ -51,6 +51,16 @@ type Form = UseFormReturn<FormValues>;
 
 function Grid({ children }: React.PropsWithChildren) {
     return <div className="grid grid-cols-12 items-center gap-2">{children}</div>;
+}
+
+/** Shows its grid cells only for servers that have the setting */
+function Setting({ name, when, children }: React.PropsWithChildren<{
+    name: keyof SessionSettings,
+    /** a further condition, e.g. another capability */
+    when?: boolean,
+}>) {
+    const { settings } = useCapabilities();
+    return settings.has(name) && when !== false ? <>{children}</> : <></>;
 }
 
 function PollingPanel({ form }: { form: Form }) {
@@ -114,117 +124,134 @@ export function HelpHint({ children, width = 280 }: React.PropsWithChildren<{ wi
     );
 }
 
-function DownloadPanel({ form, session }: { form: Form, session: SessionInfo }) {
+function DownloadPanel({ form, session }: { form: Form, session: SessionSettings }) {
+    const { sequentialDefault } = useCapabilities();
     return (
         <Grid>
-            <div className="col-span-12">
-                <RhfText
-                    control={form.control}
-                    name="session.download-dir"
-                    label="Default download folder (server setting)"
-                    autoComplete="off"
-                    autoCorrect="off"
-                    autoCapitalize="off"
-                    spellCheck="false"
-                />
-            </div>
-            <div className="col-span-12">
-                <RhfCheckbox
-                    control={form.control}
-                    name="session.start-added-torrents"
-                    className="mt-3"
-                    label={<span>
-                        <span>Start added torrents</span>
-                        <HelpHint>
-                            This setting only applies to torrents added via the
-                            watch directory or by other clients that do not specify
-                            the start parameter. Torrent Remote sets the start parameter
-                            based on your selection in the add torrent/magnet dialog.
-                        </HelpHint>
-                    </span>}
-                />
-            </div>
-            {session["rpc-version"] as number >= 18
+            <Setting name="downloadDir">
+                <div className="col-span-12">
+                    <RhfText
+                        control={form.control}
+                        name="session.downloadDir"
+                        label="Default download folder (server setting)"
+                        autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck="false"
+                    />
+                </div>
+            </Setting>
+            <Setting name="startAddedTorrents">
+                <div className="col-span-12">
+                    <RhfCheckbox
+                        control={form.control}
+                        name="session.startAddedTorrents"
+                        className="mt-3"
+                        label={<span>
+                            <span>Start added torrents</span>
+                            <HelpHint>
+                                This setting only applies to torrents added via the
+                                watch directory or by other clients that do not specify
+                                the start parameter. Torrent Remote sets the start parameter
+                                based on your selection in the add torrent/magnet dialog.
+                            </HelpHint>
+                        </span>}
+                    />
+                </div>
+            </Setting>
+            {sequentialDefault
                 && <div className="col-span-12">
                     <RhfCheckbox
                         control={form.control}
-                        name="session.sequential_download"
+                        name="session.sequentialDownload"
                         className="mt-3"
                         label="Download torrents sequentially"
                     />
                 </div>}
-            <div className="col-span-12">
-                <RhfCheckbox
-                    control={form.control}
-                    name="session.rename-partial-files"
-                    className="mt-3"
-                    label="Add .part extension to incomplete files"
-                />
-            </div>
-            <div className="col-span-12">
-                <RhfCheckbox
-                    control={form.control}
-                    name="session.incomplete-dir-enabled"
-                    className="mt-3"
-                    label="Use separate directory for incomplete files"
-                />
-            </div>
-            <div className="col-span-12">
-                <RhfText
-                    control={form.control}
-                    name="session.incomplete-dir"
-                    label="Path for incomplete files"
-                    disabled={session["incomplete-dir-enabled"] !== true}
-                    autoComplete="off"
-                    autoCorrect="off"
-                    autoCapitalize="off"
-                    spellCheck="false"
-                />
-            </div>
-            <div className="col-span-6">
-                <RhfCheckbox
-                    control={form.control}
-                    name="session.seedRatioLimited"
-                    label="Use default seed ratio limit"
-                />
-            </div>
-            <div className="col-span-2">
-                <RhfNumber
-                    control={form.control}
-                    name="session.seedRatioLimit"
-                    min={0}
-                    decimalScale={2}
-                    fixedDecimalScale
-                    step={0.05}
-                    disabled={session.seedRatioLimited !== true}
-                />
-            </div>
-            <div className="col-span-4"></div>
-            <div className="col-span-6">
-                <RhfCheckbox
-                    control={form.control}
-                    name="session.idle-seeding-limit-enabled"
-                    label="Stop idle torrents after"
-                />
-            </div>
-            <div className="col-span-2">
-                <RhfNumber
-                    control={form.control}
-                    name="session.idle-seeding-limit"
-                    min={0}
-                    disabled={session["idle-seeding-limit-enabled"] !== true}
-                />
-            </div>
-            <div className="col-span-4">minutes</div>
-            <div className="col-span-6">Disk cache size</div>
-            <div className="col-span-2">
-                <RhfNumber
-                    control={form.control}
-                    name="session.cache-size-mb"
-                    min={0}
-                />
-            </div>
-            <div className="col-span-4">MB</div>
+            <Setting name="renamePartialFiles">
+                <div className="col-span-12">
+                    <RhfCheckbox
+                        control={form.control}
+                        name="session.renamePartialFiles"
+                        className="mt-3"
+                        label="Add .part extension to incomplete files"
+                    />
+                </div>
+            </Setting>
+            <Setting name="incompleteDirEnabled">
+                <div className="col-span-12">
+                    <RhfCheckbox
+                        control={form.control}
+                        name="session.incompleteDirEnabled"
+                        className="mt-3"
+                        label="Use separate directory for incomplete files"
+                    />
+                </div>
+            </Setting>
+            <Setting name="incompleteDir">
+                <div className="col-span-12">
+                    <RhfText
+                        control={form.control}
+                        name="session.incompleteDir"
+                        label="Path for incomplete files"
+                        disabled={!session.incompleteDirEnabled}
+                        autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck="false"
+                    />
+                </div>
+            </Setting>
+            <Setting name="seedRatioLimited">
+                <div className="col-span-6">
+                    <RhfCheckbox
+                        control={form.control}
+                        name="session.seedRatioLimited"
+                        label="Use default seed ratio limit"
+                    />
+                </div>
+                <div className="col-span-2">
+                    <RhfNumber
+                        control={form.control}
+                        name="session.seedRatioLimit"
+                        min={0}
+                        decimalScale={2}
+                        fixedDecimalScale
+                        step={0.05}
+                        disabled={!session.seedRatioLimited}
+                    />
+                </div>
+                <div className="col-span-4"></div>
+            </Setting>
+            <Setting name="idleSeedingLimitEnabled">
+                <div className="col-span-6">
+                    <RhfCheckbox
+                        control={form.control}
+                        name="session.idleSeedingLimitEnabled"
+                        label="Stop idle torrents after"
+                    />
+                </div>
+                <div className="col-span-2">
+                    <RhfNumber
+                        control={form.control}
+                        name="session.idleSeedingLimit"
+                        min={0}
+                        disabled={!session.idleSeedingLimitEnabled}
+                    />
+                </div>
+                <div className="col-span-4">minutes</div>
+            </Setting>
+            <Setting name="cacheSizeMb">
+                <div className="col-span-6">Disk cache size</div>
+                <div className="col-span-2">
+                    <RhfNumber
+                        control={form.control}
+                        name="session.cacheSizeMb"
+                        min={0}
+                    />
+                </div>
+                <div className="col-span-4">MB</div>
+            </Setting>
         </Grid>
     );
 }
@@ -238,9 +265,10 @@ function NetworkPanel(
     { opened, form, session }: {
         opened: boolean,
         form: Form,
-        session: SessionInfo,
+        session: SessionSettings,
     },
 ) {
+    const { portTest } = useCapabilities();
     const [testPortQueryEnbaled, setTestPortQueryEnabled] = useState(false);
     const [testPortResult, setTestPortResult] = useState<PortTestResult>({ label: "", color: "green" });
 
@@ -256,7 +284,7 @@ function NetworkPanel(
             setTestPortQueryEnabled(false);
         }
         if (status === "success") {
-            setTestPortResult(testPort.arguments["port-is-open"] === true
+            setTestPortResult(testPort
                 ? {
                     label: "Port is open",
                     color: "green",
@@ -304,160 +332,184 @@ function NetworkPanel(
 
     return (
         <Grid>
-            <div className="col-span-3">
-                Incoming port:
-            </div>
-            <div className="col-span-3">
-                <RhfNumber
-                    control={form.control}
-                    name="session.peer-port"
-                    min={1}
-                    max={65535}
-                    disabled={session["peer-port-random-on-start"] === true}
-                />
-            </div>
-            <div className="col-span-3">
-                <Tooltip>
-                    <TooltipTrigger asChild>
-                        <Button
-                            className="w-full"
-                            onClick={onTestPort}
-                            title="Test port"
-                        >
-                            Test port
-                        </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                        Checks currently configured port. If you made changes save them before testing.
-                    </TooltipContent>
-                </Tooltip>
-            </div>
-            <div className="col-span-3">
-                {fetchStatus === "fetching"
-                    ? <Loader key="pt" size="1.5rem" />
-                    : <span key="pt" className={testPortResult.color === "red" ? "text-destructive" : "text-success"}>{testPortResult.label}</span>}
-            </div>
-            <div className="col-span-12">
-                <RhfCheckbox
-                    control={form.control}
-                    name="session.peer-port-random-on-start"
-                    className="mt-3"
-                    label="Let daemon pick a random port"
-                />
-            </div>
-            <div className="col-span-12">
-                <RhfCheckbox
-                    control={form.control}
-                    name="session.port-forwarding-enabled"
-                    className="mt-3"
-                    label="Enable UPnP port forwarding"
-                />
-            </div>
-            <div className="col-span-3">
-                Encryption:
-            </div>
-            <div className="col-span-3">
-                <RhfSelect
-                    control={form.control}
-                    name="session.encryption"
-                    data={["tolerated", "preferred", "required"]}
-                />
-            </div>
-            <div className="col-span-6"></div>
-            <div className="col-span-3">
-                Global peer limit:
-            </div>
-            <div className="col-span-3">
-                <RhfNumber
-                    control={form.control}
-                    name="session.peer-limit-global"
-                    min={0}
-                />
-            </div>
-            <div className="col-span-3">
-                per torrent:
-            </div>
-            <div className="col-span-3">
-                <RhfNumber
-                    control={form.control}
-                    name="session.peer-limit-per-torrent"
-                    min={0}
-                />
-            </div>
-            <div className="col-span-6">
-                <RhfCheckbox
-                    control={form.control}
-                    name="session.pex-enabled"
-                    className="mt-3"
-                    label="Enable peer exchange"
-                />
-            </div>
-            <div className="col-span-6">
-                <RhfCheckbox
-                    control={form.control}
-                    name="session.dht-enabled"
-                    className="mt-3"
-                    label="Enable DHT"
-                />
-            </div>
-            <div className="col-span-6">
-                <RhfCheckbox
-                    control={form.control}
-                    name="session.lpd-enabled"
-                    className="my-3"
-                    label="Enable local discovery"
-                />
-            </div>
-            <div className="col-span-6">
-                <RhfCheckbox
-                    control={form.control}
-                    name="session.utp-enabled"
-                    className="my-3"
-                    label="Enable uTP"
-                />
-            </div>
-            <div className="col-span-6">
-                <RhfCheckbox
-                    control={form.control}
-                    name="session.blocklist-enabled"
-                    label="Enable blocklist:"
-                />
-            </div>
-            <div className="col-span-6">
-                <RhfText
-                    control={form.control}
-                    name="session.blocklist-url"
-                    disabled={session["blocklist-enabled"] !== true}
-                    autoComplete="off"
-                    autoCorrect="off"
-                    autoCapitalize="off"
-                    spellCheck="false"
-                />
-            </div>
-            <div className="col-span-6">
-                <span>
-                    {`Blocklist contains ${session["blocklist-size"] as number} entries`}
-                </span>
-            </div>
-            <div className="col-span-3">
-                <Tooltip>
-                    <TooltipTrigger asChild>
-                        <Button
-                            className="w-full"
-                            onClick={onUpdateBlocklist}
-                            title="Update blocklist"
-                        >
-                            Update
-                        </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                        Fetches currently configured blocklist. If you made changes save them before updating.
-                    </TooltipContent>
-                </Tooltip>
-            </div>
-            <div className="col-span-3">
-                {updatePending && <Loader size="1.5rem" />}
-            </div>
+            <Setting name="peerPort">
+                <div className="col-span-3">
+                    Incoming port:
+                </div>
+                <div className="col-span-3">
+                    <RhfNumber
+                        control={form.control}
+                        name="session.peerPort"
+                        min={1}
+                        max={65535}
+                        disabled={session.peerPortRandomOnStart}
+                    />
+                </div>
+            </Setting>
+            <Setting name="peerPort" when={portTest}>
+                <div className="col-span-3">
+                    <Tooltip>
+                        <TooltipTrigger asChild>
+                            <Button
+                                className="w-full"
+                                onClick={onTestPort}
+                                title="Test port"
+                            >
+                                Test port
+                            </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                            Checks currently configured port. If you made changes save them before testing.
+                        </TooltipContent>
+                    </Tooltip>
+                </div>
+                <div className="col-span-3">
+                    {fetchStatus === "fetching"
+                        ? <Loader key="pt" size="1.5rem" />
+                        : <span key="pt" className={testPortResult.color === "red" ? "text-destructive" : "text-success"}>{testPortResult.label}</span>}
+                </div>
+            </Setting>
+            <Setting name="peerPortRandomOnStart">
+                <div className="col-span-12">
+                    <RhfCheckbox
+                        control={form.control}
+                        name="session.peerPortRandomOnStart"
+                        className="mt-3"
+                        label="Let daemon pick a random port"
+                    />
+                </div>
+            </Setting>
+            <Setting name="portForwardingEnabled">
+                <div className="col-span-12">
+                    <RhfCheckbox
+                        control={form.control}
+                        name="session.portForwardingEnabled"
+                        className="mt-3"
+                        label="Enable UPnP port forwarding"
+                    />
+                </div>
+            </Setting>
+            <Setting name="encryption">
+                <div className="col-span-3">
+                    Encryption:
+                </div>
+                <div className="col-span-3">
+                    <RhfSelect
+                        control={form.control}
+                        name="session.encryption"
+                        data={["tolerated", "preferred", "required"]}
+                    />
+                </div>
+                <div className="col-span-6"></div>
+            </Setting>
+            <Setting name="peerLimitGlobal">
+                <div className="col-span-3">
+                    Global peer limit:
+                </div>
+                <div className="col-span-3">
+                    <RhfNumber
+                        control={form.control}
+                        name="session.peerLimitGlobal"
+                        min={0}
+                    />
+                </div>
+            </Setting>
+            <Setting name="peerLimitPerTorrent">
+                <div className="col-span-3">
+                    per torrent:
+                </div>
+                <div className="col-span-3">
+                    <RhfNumber
+                        control={form.control}
+                        name="session.peerLimitPerTorrent"
+                        min={0}
+                    />
+                </div>
+            </Setting>
+            <Setting name="pexEnabled">
+                <div className="col-span-6">
+                    <RhfCheckbox
+                        control={form.control}
+                        name="session.pexEnabled"
+                        className="mt-3"
+                        label="Enable peer exchange"
+                    />
+                </div>
+            </Setting>
+            <Setting name="dhtEnabled">
+                <div className="col-span-6">
+                    <RhfCheckbox
+                        control={form.control}
+                        name="session.dhtEnabled"
+                        className="mt-3"
+                        label="Enable DHT"
+                    />
+                </div>
+            </Setting>
+            <Setting name="lpdEnabled">
+                <div className="col-span-6">
+                    <RhfCheckbox
+                        control={form.control}
+                        name="session.lpdEnabled"
+                        className="my-3"
+                        label="Enable local discovery"
+                    />
+                </div>
+            </Setting>
+            <Setting name="utpEnabled">
+                <div className="col-span-6">
+                    <RhfCheckbox
+                        control={form.control}
+                        name="session.utpEnabled"
+                        className="my-3"
+                        label="Enable uTP"
+                    />
+                </div>
+            </Setting>
+            <Setting name="blocklistEnabled">
+                <div className="col-span-6">
+                    <RhfCheckbox
+                        control={form.control}
+                        name="session.blocklistEnabled"
+                        label="Enable blocklist:"
+                    />
+                </div>
+                <div className="col-span-6">
+                    <RhfText
+                        control={form.control}
+                        name="session.blocklistUrl"
+                        disabled={!session.blocklistEnabled}
+                        autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck="false"
+                    />
+                </div>
+                <div className="col-span-6">
+                    <span>
+                        {`Blocklist contains ${session.blocklistSize} entries`}
+                    </span>
+                </div>
+                <div className="col-span-3">
+                    <Tooltip>
+                        <TooltipTrigger asChild>
+                            <Button
+                                className="w-full"
+                                onClick={onUpdateBlocklist}
+                                title="Update blocklist"
+                            >
+                                Update
+                            </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                            Fetches currently configured blocklist. If you made changes save them before updating.
+                        </TooltipContent>
+                    </Tooltip>
+                </div>
+                <div className="col-span-3">
+                    {updatePending && <Loader size="1.5rem" />}
+                </div>
+            </Setting>
         </Grid>
     );
 }
@@ -499,22 +551,22 @@ function TimeInput({ value, onChange, disabled }: { value: unknown, onChange: (v
 
 const DaysOfTheWeek = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 
-function DayOfWeekCheckbox({ form, day, session }: { form: Form, day: number, session: SessionInfo }) {
+function DayOfWeekCheckbox({ form, day, session }: { form: Form, day: number, session: SessionSettings }) {
     return <CheckboxField
         className="my-3"
         label={DaysOfTheWeek[day]}
-        checked={((session["alt-speed-time-day"] as number) & (1 << day)) > 0}
+        checked={(session.altSpeedTimeDay & (1 << day)) > 0}
         onChange={(checked) => {
-            const val = session["alt-speed-time-day"] as number;
+            const val = session.altSpeedTimeDay;
             form.setValue(
-                "session.alt-speed-time-day",
+                "session.altSpeedTimeDay",
                 checked ? val | (1 << day) : val & ~(1 << day));
         }}
-        disabled={session["alt-speed-time-enabled"] !== true}
+        disabled={!session.altSpeedTimeEnabled}
     />;
 }
 
-function BandwidthPanel({ form, session }: { form: Form, session: SessionInfo }) {
+function BandwidthPanel({ form, session }: { form: Form, session: SessionSettings }) {
     return (
         <Grid>
             <div className="col-span-6"></div>
@@ -523,147 +575,159 @@ function BandwidthPanel({ form, session }: { form: Form, session: SessionInfo })
             <div className="col-span-6">
                 <RhfCheckbox
                     control={form.control}
-                    name="session.speed-limit-down-enabled"
+                    name="session.speedLimitDownEnabled"
                     label="Maximum download speed (KB/s):"
                 />
             </div>
             <div className="col-span-3">
                 <RhfNumber
                     control={form.control}
-                    name="session.speed-limit-down"
+                    name="session.speedLimitDown"
                     min={0}
-                    disabled={session["speed-limit-down-enabled"] !== true}
+                    disabled={!session.speedLimitDownEnabled}
                 />
             </div>
             <div className="col-span-3">
                 <RhfNumber
                     control={form.control}
-                    name="session.alt-speed-down"
+                    name="session.altSpeedDown"
                     min={0}
                 />
             </div>
             <div className="col-span-6">
                 <RhfCheckbox
                     control={form.control}
-                    name="session.speed-limit-up-enabled"
+                    name="session.speedLimitUpEnabled"
                     label="Maximum upload speed (KB/s):"
                 />
             </div>
             <div className="col-span-3">
                 <RhfNumber
                     control={form.control}
-                    name="session.speed-limit-up"
+                    name="session.speedLimitUp"
                     min={0}
-                    disabled={session["speed-limit-up-enabled"] !== true}
+                    disabled={!session.speedLimitUpEnabled}
                 />
             </div>
             <div className="col-span-3">
                 <RhfNumber
                     control={form.control}
-                    name="session.alt-speed-up"
+                    name="session.altSpeedUp"
                     min={0}
                 />
             </div>
-            <div className="col-span-12">
-                <RhfCheckbox
-                    control={form.control}
-                    name="session.alt-speed-enabled"
-                    className="mt-3"
-                    label="Use alternate bandwidth settings"
-                />
-            </div>
-            <div className="col-span-12">
-                <RhfCheckbox
-                    control={form.control}
-                    name="session.alt-speed-time-enabled"
-                    className="my-3"
-                    label="Apply alternate bandwidth settings automatically"
-                />
-            </div>
-            <div className="col-span-2">From:</div>
-            <div className="col-span-3">
-                <TimeInput
-                    value={session["alt-speed-time-begin"]}
-                    onChange={(v) => { form.setValue("session.alt-speed-time-begin", v); }}
-                    disabled={session["alt-speed-time-enabled"] !== true}
-                />
-            </div>
-            <div className="col-span-1">to:</div>
-            <div className="col-span-3">
-                <TimeInput
-                    value={session["alt-speed-time-end"]}
-                    onChange={(v) => { form.setValue("session.alt-speed-time-end", v); }}
-                    disabled={session["alt-speed-time-enabled"] !== true}
-                />
-            </div>
-            <div className="col-span-3"></div>
-            <div className="col-span-2">Days:</div>
-            <div className="col-span-10">
-                <div className="flex flex-wrap gap-3">
-                    {DaysOfTheWeek.map((_, day) =>
-                        (<DayOfWeekCheckbox
-                            key={day}
-                            form={form}
-                            day={day}
-                            session={session}
-                        />))}
+            <Setting name="altSpeedEnabled">
+                <div className="col-span-12">
+                    <RhfCheckbox
+                        control={form.control}
+                        name="session.altSpeedEnabled"
+                        className="mt-3"
+                        label="Use alternate bandwidth settings"
+                    />
                 </div>
-            </div>
+            </Setting>
+            <Setting name="altSpeedTimeEnabled">
+                <div className="col-span-12">
+                    <RhfCheckbox
+                        control={form.control}
+                        name="session.altSpeedTimeEnabled"
+                        className="my-3"
+                        label="Apply alternate bandwidth settings automatically"
+                    />
+                </div>
+                <div className="col-span-2">From:</div>
+                <div className="col-span-3">
+                    <TimeInput
+                        value={session.altSpeedTimeBegin}
+                        onChange={(v) => { form.setValue("session.altSpeedTimeBegin", v); }}
+                        disabled={!session.altSpeedTimeEnabled}
+                    />
+                </div>
+                <div className="col-span-1">to:</div>
+                <div className="col-span-3">
+                    <TimeInput
+                        value={session.altSpeedTimeEnd}
+                        onChange={(v) => { form.setValue("session.altSpeedTimeEnd", v); }}
+                        disabled={!session.altSpeedTimeEnabled}
+                    />
+                </div>
+                <div className="col-span-3"></div>
+                <div className="col-span-2">Days:</div>
+                <div className="col-span-10">
+                    <div className="flex flex-wrap gap-3">
+                        {DaysOfTheWeek.map((_, day) =>
+                            (<DayOfWeekCheckbox
+                                key={day}
+                                form={form}
+                                day={day}
+                                session={session}
+                            />))}
+                    </div>
+                </div>
+            </Setting>
         </Grid>
     );
 }
 
-function QueuePanel({ form, session }: { form: Form, session: SessionInfo }) {
+function QueuePanel({ form, session }: { form: Form, session: SessionSettings }) {
     return (
         <Grid>
-            <div className="col-span-8">
-                <RhfCheckbox
-                    control={form.control}
-                    name="session.download-queue-enabled"
-                    label="Download queue size"
-                />
-            </div>
-            <div className="col-span-2">
-                <RhfNumber
-                    control={form.control}
-                    name="session.download-queue-size"
-                    min={0}
-                    disabled={session["download-queue-enabled"] !== true}
-                />
-            </div>
-            <div className="col-span-2"></div>
-            <div className="col-span-8">
-                <RhfCheckbox
-                    control={form.control}
-                    name="session.seed-queue-enabled"
-                    label="Seed queue size"
-                />
-            </div>
-            <div className="col-span-2">
-                <RhfNumber
-                    control={form.control}
-                    name="session.seed-queue-size"
-                    min={0}
-                    disabled={session["seed-queue-enabled"] !== true}
-                />
-            </div>
-            <div className="col-span-2"></div>
-            <div className="col-span-8">
-                <RhfCheckbox
-                    control={form.control}
-                    name="session.queue-stalled-enabled"
-                    label="Consider torrents as stalled when idle for"
-                />
-            </div>
-            <div className="col-span-2">
-                <RhfNumber
-                    control={form.control}
-                    name="session.queue-stalled-minutes"
-                    min={0}
-                    disabled={session["queue-stalled-enabled"] !== true}
-                />
-            </div>
-            <div className="col-span-2">minutes</div>
+            <Setting name="downloadQueueEnabled">
+                <div className="col-span-8">
+                    <RhfCheckbox
+                        control={form.control}
+                        name="session.downloadQueueEnabled"
+                        label="Download queue size"
+                    />
+                </div>
+                <div className="col-span-2">
+                    <RhfNumber
+                        control={form.control}
+                        name="session.downloadQueueSize"
+                        min={0}
+                        disabled={!session.downloadQueueEnabled}
+                    />
+                </div>
+                <div className="col-span-2"></div>
+            </Setting>
+            <Setting name="seedQueueEnabled">
+                <div className="col-span-8">
+                    <RhfCheckbox
+                        control={form.control}
+                        name="session.seedQueueEnabled"
+                        label="Seed queue size"
+                    />
+                </div>
+                <div className="col-span-2">
+                    <RhfNumber
+                        control={form.control}
+                        name="session.seedQueueSize"
+                        min={0}
+                        disabled={!session.seedQueueEnabled}
+                    />
+                </div>
+                <div className="col-span-2"></div>
+            </Setting>
+            <Setting name="queueStalledEnabled">
+                <div className="col-span-8">
+                    <RhfCheckbox
+                        control={form.control}
+                        name="session.queueStalledEnabled"
+                        label="Consider torrents as stalled when idle for"
+                    />
+                </div>
+            </Setting>
+            <Setting name="queueStalledMinutes">
+                <div className="col-span-2">
+                    <RhfNumber
+                        control={form.control}
+                        name="session.queueStalledMinutes"
+                        min={0}
+                        disabled={!session.queueStalledEnabled}
+                    />
+                </div>
+                <div className="col-span-2">minutes</div>
+            </Setting>
         </Grid>
     );
 }

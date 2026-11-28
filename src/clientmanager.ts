@@ -1,5 +1,5 @@
 /**
- * Torrent Remote - remote GUI for transmission torrent daemon
+ * Torrent Remote - remote GUI for torrent daemons
  * Copyright (C) 2023  qu1ck (mail at qu1ck.org)
  * Copyright (C) 2026  Steven Demanett
  *
@@ -18,23 +18,23 @@
  */
 
 import type { ServerConfig, Config } from "./config";
-import { TransmissionClient } from "./rpc/client";
+import type { Backend } from "./backend/backend";
+import { createBackend } from "./backend";
 
+/** Keeps one backend connection per open server tab */
 export class ClientManager {
-    clients = new Map<string, TransmissionClient>();
+    clients = new Map<string, Backend>();
     config: Config;
 
     constructor(config: Config) {
         this.config = config;
     }
 
-    open(server: string, toastNotifications: boolean, toastNotificationSound: boolean) {
+    open(server: string) {
         if (this.clients.has(server)) return;
 
         const serverConfig = this.config.getServer(server) as ServerConfig;
-        const client = new TransmissionClient(serverConfig.connection, toastNotifications, toastNotificationSound);
-
-        this.clients.set(server, client);
+        this.clients.set(server, createBackend(serverConfig.connection));
     }
 
     close(server: string) {
@@ -42,7 +42,7 @@ export class ClientManager {
     }
 
     getClient(server: string) {
-        return this.clients.get(server) as TransmissionClient;
+        return this.clients.get(server) as Backend;
     }
 
     getHostname(server: string) {

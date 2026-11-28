@@ -23,17 +23,16 @@ import clsx from "clsx";
 import React, { forwardRef, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import * as Icon from "react-bootstrap-icons";
 import PriorityIcon from "svg/icons/priority.svg";
-import type { PriorityNumberType } from "rpc/transmission";
-import { BandwidthPriority } from "rpc/transmission";
+import type { Priority, TorrentAction } from "backend/types";
+import { Priorities } from "backend/types";
 import { useTorrentAction, useMutateSession, useMutateTorrent } from "queries";
 import { notifications } from "notifications";
-import type { TorrentActionMethodsType } from "rpc/client";
 import type { ModalCallbacks } from "./modals/servermodals";
 import type { HotkeyHandlers } from "hotkeys";
 import { useHotkeysContext } from "hotkeys";
 import { useHotkeys } from "hooks";
 import { modKeyString } from "trutil";
-import { useServerSelectedTorrents } from "rpc/torrent";
+import { useCapabilities, useServerSelectedTorrents } from "backend/context";
 import { ConfigContext } from "config";
 import { Palette } from "palette";
 import { useComputedColorScheme } from "./theme";
@@ -86,6 +85,7 @@ function useButtonHandlers(
     const serverSelected = useServerSelectedTorrents();
     const actionMutate = useTorrentAction();
     const { mutate: mutateTorrent } = useMutateTorrent();
+    const { torrentPriority } = useCapabilities();
 
     const handlers = useMemo(() => {
         const checkSelected = (action?: () => void) => {
@@ -93,15 +93,15 @@ function useButtonHandlers(
                 if (serverSelected.size > 0) action?.();
             };
         };
-        const action = (method: TorrentActionMethodsType) => () => {
+        const action = (action: TorrentAction) => () => {
             actionMutate(
                 {
-                    method,
+                    action,
                     torrentIds: Array.from(serverSelected),
                 },
                 {
                     onError: (e) => {
-                        console.error("Error running torrent update method", method, e);
+                        console.error("Error running torrent action", action, e);
                         notifications.show({
                             message: "Error updating torrent",
                             color: "red",
@@ -110,11 +110,12 @@ function useButtonHandlers(
                 },
             );
         };
-        const priority = (bandwidthPriority: PriorityNumberType) => () => {
+        const priority = (priority: Priority) => () => {
+            if (!torrentPriority) return;
             mutateTorrent(
                 {
                     torrentIds: Array.from(serverSelected),
-                    fields: { bandwidthPriority },
+                    changes: { priority },
                 },
                 {
                     onSuccess: () => {
@@ -135,26 +136,26 @@ function useButtonHandlers(
         };
 
         return {
-            start: checkSelected(action("torrent-start")),
-            pause: checkSelected(action("torrent-stop")),
+            start: checkSelected(action("start")),
+            pause: checkSelected(action("stop")),
             remove: checkSelected(props.modals.current?.remove),
-            queueDown: checkSelected(action("queue-move-down")),
-            queueUp: checkSelected(action("queue-move-up")),
+            queueDown: checkSelected(action("queueDown")),
+            queueUp: checkSelected(action("queueUp")),
             move: checkSelected(props.modals.current?.move),
             setLabels: checkSelected(props.modals.current?.setLabels),
-            setPriorityHigh: checkSelected(priority(BandwidthPriority.high)),
-            setPriorityNormal: checkSelected(priority(BandwidthPriority.normal)),
-            setPriorityLow: checkSelected(priority(BandwidthPriority.low)),
+            setPriorityHigh: checkSelected(priority(Priorities.high)),
+            setPriorityNormal: checkSelected(priority(Priorities.normal)),
+            setPriorityLow: checkSelected(priority(Priorities.low)),
             daemonSettings: () => { props.modals.current?.daemonSettings(); },
         };
-    }, [actionMutate, mutateTorrent, props.modals, serverSelected]);
+    }, [actionMutate, mutateTorrent, props.modals, serverSelected, torrentPriority]);
 
     const sessionMutation = useMutateSession();
 
     const toggleAltSpeedMode = useCallback(() => {
-        sessionMutation.mutate({ "alt-speed-enabled": altSpeedMode !== true }, {
+        sessionMutation.mutate({ altSpeedEnabled: altSpeedMode !== true }, {
             onError: (_, session) => {
-                setAltSpeedMode(session["alt-speed-enabled"] !== true);
+                setAltSpeedMode(session.altSpeedEnabled !== true);
             },
         });
         setAltSpeedMode(altSpeedMode !== true);
@@ -208,6 +209,7 @@ function Toolbar(props: ToolbarProps) {
     }, [props]);
 
     const handlers = useButtonHandlers(props, altSpeedMode, setAltSpeedMode);
+    const { torrentPriority } = useCapabilities();
 
     const hk = useHotkeysContext();
 
@@ -320,35 +322,36 @@ function Toolbar(props: ToolbarProps) {
                     <Icon.TagsFill size="1.5rem" color={Palette.blue[6]} />
                 </ToolbarButton>
 
-                <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                        <ToolbarButton title="Set priority">
-                            <PriorityIcon
-                                width="1.5rem"
-                                height="1.5rem"
-                                fill={colorScheme === "light" ? Palette.yellow[6] : Palette.yellow[4]}
-                            />
-                        </ToolbarButton>
-                    </DropdownMenuTrigger>
+                {torrentPriority
+                    && <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                            <ToolbarButton title="Set priority">
+                                <PriorityIcon
+                                    width="1.5rem"
+                                    height="1.5rem"
+                                    fill={colorScheme === "light" ? Palette.yellow[6] : Palette.yellow[4]}
+                                />
+                            </ToolbarButton>
+                        </DropdownMenuTrigger>
 
-                    <DropdownMenuContent className="w-40" align="start">
-                        <DropdownMenuItem onClick={handlers.setPriorityHigh}>
-                            <Icon.CircleFill color={Palette.orange[7]} />
-                            High
-                            <DropdownMenuShortcut><Kbd>{`${modKeyString()} H`}</Kbd></DropdownMenuShortcut>
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onClick={handlers.setPriorityNormal}>
-                            <Icon.CircleFill color={Palette.teal[9]} />
-                            Normal
-                            <DropdownMenuShortcut><Kbd>{`${modKeyString()} N`}</Kbd></DropdownMenuShortcut>
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onClick={handlers.setPriorityLow}>
-                            <Icon.CircleFill color={Palette.yellow[6]} />
-                            Low
-                            <DropdownMenuShortcut><Kbd>{`${modKeyString()} L`}</Kbd></DropdownMenuShortcut>
-                        </DropdownMenuItem>
-                    </DropdownMenuContent>
-                </DropdownMenu>
+                        <DropdownMenuContent className="w-40" align="start">
+                            <DropdownMenuItem onClick={handlers.setPriorityHigh}>
+                                <Icon.CircleFill color={Palette.orange[7]} />
+                                High
+                                <DropdownMenuShortcut><Kbd>{`${modKeyString()} H`}</Kbd></DropdownMenuShortcut>
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={handlers.setPriorityNormal}>
+                                <Icon.CircleFill color={Palette.teal[9]} />
+                                Normal
+                                <DropdownMenuShortcut><Kbd>{`${modKeyString()} N`}</Kbd></DropdownMenuShortcut>
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={handlers.setPriorityLow}>
+                                <Icon.CircleFill color={Palette.yellow[6]} />
+                                Low
+                                <DropdownMenuShortcut><Kbd>{`${modKeyString()} L`}</Kbd></DropdownMenuShortcut>
+                            </DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>}
             </div>
 
             <ToolbarButton

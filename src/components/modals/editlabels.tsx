@@ -22,22 +22,26 @@ import { SaveCancelModal, TorrentLabels, TorrentsNames } from "./common";
 import React, { useCallback, useEffect, useState } from "react";
 import { useMutateTorrent } from "queries";
 import { notifications } from "notifications";
-import { useServerRpcVersion, useServerSelectedTorrents, useServerTorrentData } from "rpc/torrent";
+import { useBackend, useCapabilities, useServerSelectedTorrents, useServerTorrentData } from "backend/context";
+import { BackendNames } from "backend/types";
 
 export function EditLabelsModal(props: ModalState) {
     const { opened, close } = props;
     const serverData = useServerTorrentData();
     const serverSelected = useServerSelectedTorrents();
-    const rpcVersion = useServerRpcVersion();
+    const canLabel = useCapabilities().labels;
+    const unsupportedMessage = `Labels are not supported by this version of ${BackendNames[useBackend().kind]}`;
     const [labels, setLabels] = useState<string[]>([]);
 
     const calculateInitialLabels = useCallback(() => {
         const selected = serverData.torrents.filter(
             (t) => serverSelected.has(t.id)) ?? [];
         const labels: string[] = [];
-        selected.forEach((t) => t.labels?.forEach((l: string) => {
-            if (!labels.includes(l)) labels.push(l);
-        }));
+        selected.forEach((t) => {
+            t.labels.forEach((l) => {
+                if (!labels.includes(l)) labels.push(l);
+            });
+        });
         return labels;
     }, [serverData.torrents, serverSelected]);
 
@@ -48,10 +52,10 @@ export function EditLabelsModal(props: ModalState) {
     const { mutate } = useMutateTorrent();
 
     const onSave = useCallback(() => {
-        if (rpcVersion < 16) {
+        if (!canLabel) {
             notifications.show({
                 title: "Can not set labels",
-                message: "Labels feature requires transmission 3.0 or later",
+                message: unsupportedMessage,
                 color: "red",
             });
             close();
@@ -60,7 +64,7 @@ export function EditLabelsModal(props: ModalState) {
         mutate(
             {
                 torrentIds: Array.from(serverSelected),
-                fields: { labels },
+                changes: { labels },
             },
             {
                 onSuccess: () => {
@@ -79,7 +83,7 @@ export function EditLabelsModal(props: ModalState) {
             },
         );
         close();
-    }, [rpcVersion, mutate, serverSelected, labels, close]);
+    }, [canLabel, unsupportedMessage, mutate, serverSelected, labels, close]);
 
     return <>
         {props.opened
@@ -90,8 +94,8 @@ export function EditLabelsModal(props: ModalState) {
                 onSave={onSave}
                 title="Edit torrent labels"
             >
-                {rpcVersion < 16
-                    ? <div className="text-lg text-destructive">Labels feature requires transmission 3.0 or later</div>
+                {!canLabel
+                    ? <div className="text-lg text-destructive">{unsupportedMessage}</div>
                     : <>
                         <div className="mb-2">Enter new labels for</div>
                         <TorrentsNames />
@@ -100,7 +104,7 @@ export function EditLabelsModal(props: ModalState) {
                     <TorrentLabels
                         labels={labels}
                         setLabels={setLabels}
-                        disabled={rpcVersion < 16}
+                        disabled={!canLabel}
                         initiallyOpened
                     />
                 </div>

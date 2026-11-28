@@ -1,4 +1,4 @@
-// Torrent Remote - remote GUI for transmission torrent daemon
+// Torrent Remote - remote GUI for torrent daemons
 // Copyright (C) 2023  qu1ck (mail at qu1ck.org)
 // Copyright (C) 2026  Steven Demanett
 //
@@ -15,6 +15,11 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+//! Remembers the last known state of every torrent of every server and shows
+//! a notification when a download finishes. Knows nothing about any particular
+//! torrent daemon: the frontend and the background poller both hand it the
+//! same short summaries.
+
 use std::{collections::HashMap, sync::Arc};
 
 use serde::Deserialize;
@@ -25,111 +30,143 @@ use tauri::{
 use crate::notification::show_download_complete;
 use crate::sound::play_ping;
 
-#[derive(Deserialize, Debug)]
-struct Torrent {
-    id: i64,
-    name: String,
-    status: i64,
+/// The only thing about a torrent's status that matters here
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum CompletionState {
+    Downloading,
+    /// Seeding, or waiting in the queue to seed
+    Done,
+    Other,
 }
 
-#[derive(Deserialize, Debug, Default)]
-#[serde(default)]
-struct Arguments {
-    torrents: Vec<Torrent>,
-}
-
-#[derive(Deserialize, Debug, Default)]
-#[serde(default)]
-struct ServerResponse {
-    result: String,
-    arguments: Option<Arguments>,
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct TorrentSummary {
+    /// The info hash
+    pub id: String,
+    pub name: String,
+    pub state: CompletionState,
 }
 
 #[derive(Default)]
 pub struct TorrentCache {
-    server_data: HashMap<String, HashMap<i64, Torrent>>,
+    server_data: HashMap<String, HashMap<String, CompletionState>>,
 }
 
 #[derive(Default)]
 pub struct TorrentCacheHandle(Arc<Mutex<TorrentCache>>);
 
-pub async fn process_response(
-    app: &AppHandle,
-    response: &[u8],
-    original_url: &str,
-    toast: bool,
-    sound: bool,
-) -> Result<(), String> {
-    match serde_json::from_slice::<ServerResponse>(response) {
-        Ok(server_response) => {
-            if server_response.result != "success" {
-                log::warn!("Server returned error {}", server_response.result);
-            }
-            match server_response.arguments {
-                Some(Arguments { torrents }) => {
-                    process_torrents(app, torrents, original_url, toast, sound).await;
-                }
-                None => log::warn!("Server returned success but no arguments!"),
-            }
-        }
-        Err(e) => log::warn!("Failed to parse server response {e:?}"),
-    };
-
-    Ok(())
+/// Names of the torrents that were downloading the last time and are done now
+fn finished_downloads<'a>(
+    previous: &HashMap<String, CompletionState>,
+    torrents: &'a [TorrentSummary],
+) -> Vec<&'a str> {
+    torrents
+        .iter()
+        .filter(|t| {
+            t.state == CompletionState::Done
+                && previous.get(&t.id) == Some(&CompletionState::Downloading)
+        })
+        .map(|t| t.name.as_str())
+        .collect()
 }
 
-async fn process_torrents(
+/// Takes the complete list of a server's torrents, `server` being its url.
+pub async fn process_torrents(
     app: &AppHandle,
-    mut torrents: Vec<Torrent>,
-    original_url: &str,
+    torrents: Vec<TorrentSummary>,
+    server: &str,
     toast: bool,
     sound: bool,
 ) {
-    // This is a hacky way to determine if details of a single torrent were
-    // requested or a full update. Proper way would be to inspect the request.
-    let partial_update = torrents.len() <= 1;
-
-    let mut map = HashMap::<i64, Torrent>::new();
-
-    torrents.drain(..).for_each(|t| {
-        map.insert(t.id, t);
-    });
-
     let cache_handle: State<TorrentCacheHandle> = app.state();
     let mut cache = cache_handle.0.lock().await;
 
-    if let Some(old_map) = cache.server_data.get::<str>(original_url) {
-        let mut play_sound = false;
-        old_map.iter().for_each(|(id, old_torrent)| {
-            if let Some(new_torrent) = map.get(id) {
-                // If status switches from downloading (4) to seeding (6) or queued to seed (5)
-                // then show a "download complete" notification.
-                // Also check that torrent name is still the same just in case there was a restart
-                // since the last pull and the torrent ids are reassigned.
-                if new_torrent.name == old_torrent.name
-                    && new_torrent.status > 4
-                    && old_torrent.status == 4
-                {
-                    play_sound = sound;
-                    if toast {
-                        show_download_complete(app, new_torrent.name.as_str());
-                    }
-                }
-            } else if partial_update {
-                map.insert(
-                    *id,
-                    Torrent {
-                        id: *id,
-                        name: old_torrent.name.clone(),
-                        status: old_torrent.status,
-                    },
-                );
+    if let Some(previous) = cache.server_data.get(server) {
+        let finished = finished_downloads(previous, &torrents);
+        if toast {
+            for name in &finished {
+                show_download_complete(app, name);
             }
-        });
-        if play_sound {
+        }
+        if sound && !finished.is_empty() {
             async_runtime::spawn_blocking(play_ping);
         }
     }
 
-    cache.server_data.insert(original_url.into(), map);
+    cache.server_data.insert(
+        server.into(),
+        torrents.into_iter().map(|t| (t.id, t.state)).collect(),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(id: &str, state: CompletionState) -> TorrentSummary {
+        TorrentSummary {
+            id: id.into(),
+            name: format!("torrent {id}"),
+            state,
+        }
+    }
+
+    fn previous(entries: &[(&str, CompletionState)]) -> HashMap<String, CompletionState> {
+        entries.iter().map(|(id, s)| (id.to_string(), *s)).collect()
+    }
+
+    #[test]
+    fn reports_a_download_that_finished() {
+        let before = previous(&[("a", CompletionState::Downloading)]);
+        let now = [summary("a", CompletionState::Done)];
+        assert_eq!(finished_downloads(&before, &now), vec!["torrent a"]);
+    }
+
+    #[test]
+    fn ignores_torrents_that_were_not_downloading() {
+        let before = previous(&[
+            ("stopped", CompletionState::Other),
+            ("seeding", CompletionState::Done),
+        ]);
+        let now = [
+            summary("stopped", CompletionState::Done),
+            summary("seeding", CompletionState::Done),
+            // added already complete since the last poll
+            summary("new", CompletionState::Done),
+        ];
+        assert!(finished_downloads(&before, &now).is_empty());
+    }
+
+    #[test]
+    fn ignores_downloads_that_stopped_or_are_still_running() {
+        let before = previous(&[
+            ("paused", CompletionState::Downloading),
+            ("running", CompletionState::Downloading),
+        ]);
+        let now = [
+            summary("paused", CompletionState::Other),
+            summary("running", CompletionState::Downloading),
+        ];
+        assert!(finished_downloads(&before, &now).is_empty());
+    }
+
+    #[test]
+    fn parses_what_the_frontend_sends() {
+        let parsed: Vec<TorrentSummary> = serde_json::from_str(
+            r#"[{"id":"aa","name":"x","state":"downloading"},{"id":"bb","name":"y","state":"done"},{"id":"cc","name":"z","state":"other"}]"#,
+        )
+        .unwrap();
+        assert_eq!(parsed[0], summary_named("aa", "x", CompletionState::Downloading));
+        assert_eq!(parsed[1].state, CompletionState::Done);
+        assert_eq!(parsed[2].state, CompletionState::Other);
+    }
+
+    fn summary_named(id: &str, name: &str, state: CompletionState) -> TorrentSummary {
+        TorrentSummary {
+            id: id.into(),
+            name: name.into(),
+            state,
+        }
+    }
 }

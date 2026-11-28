@@ -21,13 +21,15 @@ import React from "react";
 import type {
     SortingState, ColumnSizingState, ColumnVisibilityState, ColumnOrderState,
 } from "@tanstack/react-table";
-import type { PriorityNumberType } from "rpc/transmission";
+import type { BackendKind, Priority } from "backend/types";
 const { readConfigText, writeConfigText } = await import(/* webpackChunkName: "taurishim" */"taurishim");
 
 export type ColorScheme = "light" | "dark" | "auto";
 export type ComputedColorScheme = "light" | "dark";
 
 export interface ServerConnection {
+    /** Which daemon this is, Transmission when missing */
+    type?: BackendKind,
     url: string,
     username: string,
     password: string,
@@ -186,7 +188,7 @@ interface Settings {
         addTorrentStartSelection: boolean,
         addTorrentSequential: boolean,
         addTorrentPriority: AddTorrentPriorityOption,
-        addTorrentPrioritySelection: PriorityNumberType, // normal priority
+        addTorrentPrioritySelection: Priority, // normal priority
         deleteTorrentData: DeleteTorrentDataOption,
         deleteTorrentDataSelection: boolean,
         numLastSaveDirs: number,

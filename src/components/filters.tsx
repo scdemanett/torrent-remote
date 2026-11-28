@@ -18,8 +18,7 @@
  */
 
 import React, { useCallback, useContext, useEffect, useMemo, useReducer, useState } from "react";
-import type { Torrent } from "../rpc/torrent";
-import { Status } from "../rpc/transmission";
+import type { Torrent } from "backend/types";
 import * as Icon from "react-bootstrap-icons";
 import * as StatusIcons from "./statusicons";
 import type { FilterSectionName, SectionsVisibility, StatusFilterName } from "../config";
@@ -54,13 +53,13 @@ const statusFilters: StatusFilter[] = [
     },
     {
         name: "Downloading",
-        filter: (t: Torrent) => t.status === Status.downloading,
+        filter: (t: Torrent) => t.status === "downloading",
         icon: StatusIcons.Downloading,
     },
     {
         name: "Completed",
         filter: (t: Torrent) => {
-            return t.status === Status.seeding
+            return t.status === "seeding"
                 || (t.sizeWhenDone > 0 && Math.max(t.sizeWhenDone - t.haveValid, 0) === 0);
         },
         icon: StatusIcons.Completed,
@@ -75,43 +74,42 @@ const statusFilters: StatusFilter[] = [
     {
         name: "Inactive",
         filter: (t: Torrent) => {
-            return t.rateDownload === 0 && t.rateUpload === 0 && t.status !== Status.stopped;
+            return t.rateDownload === 0 && t.rateUpload === 0 && t.status !== "stopped";
         },
         icon: StatusIcons.Inactive,
     },
     {
         name: "Running",
-        filter: (t: Torrent) => t.status !== Status.stopped,
+        filter: (t: Torrent) => t.status !== "stopped",
         icon: StatusIcons.Running,
     },
     {
         name: "Stopped",
-        filter: (t: Torrent) => t.status === Status.stopped,
+        filter: (t: Torrent) => t.status === "stopped",
         icon: StatusIcons.Stopped,
     },
     {
         name: "Error",
-        filter: (t: Torrent) => (t.error !== 0 || t.cachedError !== ""),
+        filter: (t: Torrent) => t.hasError,
         icon: StatusIcons.Error,
     },
     {
         name: "Waiting",
-        filter: (t: Torrent) => [
-            Status.verifying,
-            Status.queuedToVerify,
-            Status.queuedToDownload].includes(t.status),
+        filter: (t: Torrent) => t.status === "verifying"
+            || t.status === "queuedToVerify"
+            || t.status === "queuedToDownload",
         icon: StatusIcons.Waiting,
     },
     {
         name: "Magnetizing",
-        filter: (t: Torrent) => t.status === Status.downloading && t.pieceCount === 0,
+        filter: (t: Torrent) => t.status === "downloading" && !t.hasMetadata,
         icon: StatusIcons.Magnetizing,
     },
 ];
 
 const noLabelsFilter: NamedFilter = {
     name: "<No labels>",
-    filter: (t: Torrent) => t.labels?.length === 0,
+    filter: (t: Torrent) => t.labels.length === 0,
     icon: StatusIcons.Label,
 };
 
@@ -224,7 +222,7 @@ const TrackerFilterRow = React.memo(function TrackerFilterRow(props: Omit<Filter
         id={`tracker-${props.tracker}`}
         filter={{
             name: props.tracker,
-            filter: (t: Torrent) => t.cachedMainTracker === props.tracker,
+            filter: (t: Torrent) => t.mainTracker === props.tracker,
             icon: StatusIcons.Tracker,
         }}
     />;
@@ -450,16 +448,16 @@ export const Filters = React.memo(function Filters({ torrents, currentFilters, s
             labels[label] = { count: 0, size: 0 };
         });
 
-        torrents.forEach((t) => t.labels?.forEach((l: string) => {
+        torrents.forEach((t) => t.labels.forEach((l) => {
             if (!(l in labels)) labels[l] = { count: 0, size: 0 };
             labels[l].count += 1;
             labels[l].size += t.sizeWhenDone;
         }));
 
         torrents.forEach((t) => {
-            if (!(t.cachedMainTracker in trackers)) trackers[t.cachedMainTracker] = { count: 0, size: 0 };
-            trackers[t.cachedMainTracker].count += 1;
-            trackers[t.cachedMainTracker].size += t.sizeWhenDone;
+            if (!(t.mainTracker in trackers)) trackers[t.mainTracker] = { count: 0, size: 0 };
+            trackers[t.mainTracker].count += 1;
+            trackers[t.mainTracker].size += t.sizeWhenDone;
         });
 
         return [labels, trackers];

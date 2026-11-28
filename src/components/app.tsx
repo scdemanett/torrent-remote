@@ -25,7 +25,7 @@ import { ClientManager } from "../clientmanager";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import { queryClient } from "queries";
-import { ClientContext } from "rpc/client";
+import { BackendContext } from "backend/context";
 import type { ServerTabsRef } from "./servertabs";
 import { ServerTabs } from "./servertabs";
 import { useDisclosure, useHotkeys } from "hooks";
@@ -104,7 +104,7 @@ export default function TauriApp() {
     const clientManager = useMemo(() => {
         const cm = new ClientManager(config);
         config.getOpenTabs().forEach((tab) => {
-            cm.open(tab, config.values.app.toastNotifications, config.values.app.toastNotificationSound);
+            cm.open(tab);
         });
         return cm;
     }, [config]);
@@ -187,7 +187,7 @@ export default function TauriApp() {
                 </ServerTabs>
                 {currentServer !== undefined
                     ? <ServerConfigContext.Provider value={currentServer}>
-                        <ClientContext.Provider value={clientManager.getClient(currentServer.name)}>
+                        <BackendContext.Provider value={clientManager.getClient(currentServer.name)}>
                             <Server
                                 key={serverKey}
                                 hostname={clientManager.getHostname(currentServer.name)}
@@ -217,7 +217,7 @@ export default function TauriApp() {
                                 </>}
                                 toggleTabStrip={toggleTabStrip}
                             />
-                        </ClientContext.Provider>
+                        </BackendContext.Provider>
                     </ServerConfigContext.Provider>
                     : <div className="flex h-full w-full items-center justify-center">
                         <div className="flex flex-col gap-2">

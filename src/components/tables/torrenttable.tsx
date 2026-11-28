@@ -19,10 +19,9 @@
 
 import "css/torrenttable.css";
 import React, { memo, useCallback, useContext, useEffect, useMemo } from "react";
-import type { Torrent } from "rpc/torrent";
-import { useServerTorrentData, useServerRpcVersion, useServerSelectedTorrents } from "rpc/torrent";
-import type { TorrentAllFieldsType, TorrentFieldsType } from "rpc/transmission";
-import { PriorityColors, PriorityStrings, Status, StatusStrings, TorrentMinimumFields } from "rpc/transmission";
+import type { Priority, Torrent, TorrentAction, TorrentField, TorrentId, TorrentStatus } from "backend/types";
+import { PriorityColors, PriorityStrings, StatusStrings } from "backend/types";
+import { useCapabilities, useServerTorrentData, useServerSelectedTorrents } from "backend/context";
 import type { ColumnDef, ColumnVisibilityState } from "@tanstack/react-table";
 import { bytesToHumanReadableStr, fileSystemSafeName, modKeyString, pathMapFromServer, secondsToHumanReadableStr, timestampToDateString, torrentProgressbarStyle } from "trutil";
 import { ProgressBar } from "../progressbar";
@@ -40,165 +39,148 @@ import { Badge } from "components/ui/badge";
 import { Kbd } from "components/ui/kbd";
 import { Palette, paletteColor } from "palette";
 import type { ModalCallbacks } from "components/modals/servermodals";
-import type { TorrentActionMethodsType } from "rpc/client";
 import * as Icon from "react-bootstrap-icons";
 import { useHotkeysContext } from "hotkeys";
 const { TAURI, invoke, copyToClipboard } = await import(/* webpackChunkName: "taurishim" */"taurishim");
 
 interface TableFieldProps {
     torrent: Torrent,
-    fieldName: TorrentAllFieldsType,
+    fieldName: TorrentField,
 }
 
-interface TableFieldSimple {
-    name: TorrentFieldsType,
+interface TableField {
+    /**
+     * Identifies the column in saved layouts and sort orders. These are the
+     * ids the columns had before the data model was made independent of
+     * Transmission, do not change them.
+     */
+    columnId: string,
+    name: TorrentField,
     label: string,
     component: React.FunctionComponent<TableFieldProps> | React.NamedExoticComponent<TableFieldProps>,
-    requiredFields?: TorrentFieldsType[],
+    /** Fields the cell needs, the one in `name` when not given */
+    requiredFields?: TorrentField[],
+    /** Value to sort by, the field in `name` when not given */
+    accessorFn?: AccessorFn<Torrent>,
 }
 
-interface TableFieldWithAccessor extends TableFieldSimple {
-    columnId: string,
-    accessorFn: AccessorFn<Torrent>,
+function numberField(props: TableFieldProps) {
+    return props.torrent[props.fieldName] as number;
 }
 
-type TableField = TableFieldSimple | TableFieldWithAccessor;
-
-function isTableFieldWithAccessor(f: TableField): f is TableFieldWithAccessor {
-    return (f as TableFieldWithAccessor).accessorFn !== undefined;
-}
+// the order statuses sort in
+const statusOrder: readonly TorrentStatus[] = [
+    "stopped", "queuedToVerify", "verifying", "queuedToDownload", "downloading", "queuedToSeed", "seeding",
+];
 
 const TimeField = memo(function TimeField(props: TableFieldProps) {
-    if (props.fieldName in props.torrent) {
-        return <div>{secondsToHumanReadableStr(props.torrent[props.fieldName])}</div>;
-    } else {
-        return <></>;
-    }
+    return <div>{secondsToHumanReadableStr(numberField(props))}</div>;
 }, (prev, next) => {
-    const previousValue = prev.torrent[prev.fieldName] as number;
-    const nextValue = next.torrent[next.fieldName] as number;
+    const previousValue = numberField(prev);
+    const nextValue = numberField(next);
     return Math.abs((previousValue - nextValue) / nextValue) < 1 / 60 / 60;
 });
 
 const AllFields: readonly TableField[] = [
     {
+        columnId: "name",
         name: "name",
         label: "Name",
         component: NameField,
-        requiredFields: ["name", "error", "trackerStats", "leftUntilDone"] as TorrentFieldsType[],
+        requiredFields: ["name", "status", "hasMetadata", "hasError", "sizeWhenDone", "leftUntilDone"],
     },
-    { name: "totalSize", label: "Size", component: ByteSizeField },
-    { name: "sizeWhenDone", label: "Size to download", component: ByteSizeField },
-    { name: "leftUntilDone", label: "Size left", component: ByteSizeField },
-    { name: "haveValid", label: "Have", component: ByteSizeField },
-    { name: "downloadedEver", label: "Downloaded", component: ByteSizeField },
-    { name: "uploadedEver", label: "Uploaded", component: ByteSizeField },
+    { columnId: "totalSize", name: "totalSize", label: "Size", component: ByteSizeField },
+    { columnId: "sizeWhenDone", name: "sizeWhenDone", label: "Size to download", component: ByteSizeField },
+    { columnId: "leftUntilDone", name: "leftUntilDone", label: "Size left", component: ByteSizeField },
+    { columnId: "haveValid", name: "haveValid", label: "Have", component: ByteSizeField },
+    { columnId: "downloadedEver", name: "downloadedEver", label: "Downloaded", component: ByteSizeField },
+    { columnId: "uploadedEver", name: "uploadedEver", label: "Uploaded", component: ByteSizeField },
     {
+        columnId: "simpleRatio",
         name: "uploadedEver",
         label: "U/D",
         component: UploadRatioField,
         accessorFn: (t) => t.uploadedEver === 0 ? 0 : t.uploadedEver / t.downloadedEver,
-        columnId: "simpleRatio",
-        requiredFields: ["uploadedEver", "downloadedEver"] as TorrentFieldsType[],
+        requiredFields: ["uploadedEver", "downloadedEver"],
     },
     {
+        columnId: "percentDone",
         name: "percentDone",
         label: "Done",
         component: PercentBarField,
-        requiredFields: ["percentDone", "rateDownload", "rateUpload"] as TorrentFieldsType[],
+        requiredFields: ["percentDone", "rateDownload", "rateUpload", "status", "hasError", "sizeWhenDone", "leftUntilDone"],
     },
-    { name: "rateDownload", label: "Down speed", component: ByteRateField },
-    { name: "rateUpload", label: "Up speed", component: ByteRateField },
+    { columnId: "rateDownload", name: "rateDownload", label: "Down speed", component: ByteRateField },
+    { columnId: "rateUpload", name: "rateUpload", label: "Up speed", component: ByteRateField },
     {
+        columnId: "status",
         name: "status",
         label: "Status",
         component: StatusField,
-        requiredFields: ["status", "sequential_download"],
+        accessorFn: (t) => statusOrder.indexOf(t.status),
+        requiredFields: ["status", "hasMetadata", "sequential"],
     },
-    { name: "addedDate", label: "Added on", component: DateField },
+    { columnId: "addedDate", name: "addedDate", label: "Added on", component: DateField },
     {
+        columnId: "peersSendingToUs",
         name: "peersSendingToUs",
         label: "Seeds",
         component: SeedsField,
-        columnId: "peersSendingToUs",
-        accessorFn: (t) => t.peersSendingToUs * 1e+6 + t.cachedSeedsTotal,
+        accessorFn: (t) => t.peersSendingToUs * 1e+6 + t.seedsTotal,
+        requiredFields: ["peersSendingToUs", "seedsTotal"],
     },
     {
+        columnId: "peersGettingFromUs",
         name: "peersGettingFromUs",
         label: "Peers",
         component: PeersField,
-        columnId: "peersGettingFromUs",
-        accessorFn: (t) => t.peersGettingFromUs * 1e+6 + t.cachedPeersTotal,
+        accessorFn: (t) => t.peersGettingFromUs * 1e+6 + t.peersTotal,
+        requiredFields: ["peersGettingFromUs", "peersTotal"],
     },
-    { name: "eta", label: "ETA", component: EtaField },
-    { name: "uploadRatio", label: "Ratio", component: FixedDecimalField },
+    { columnId: "eta", name: "eta", label: "ETA", component: EtaField },
+    { columnId: "uploadRatio", name: "uploadRatio", label: "Ratio", component: FixedDecimalField },
+    { columnId: "uploadRatioProgress", name: "uploadRatio", label: "Ratio progress", component: RatioProgressField },
+    { columnId: "tracker", name: "mainTracker", label: "Tracker", component: StringField },
+    { columnId: "trackerStatus", name: "trackerStatus", label: "Tracker status", component: StringField },
+    { columnId: "trackerDownloads", name: "trackerDownloads", label: "Tracker downloads", component: PositiveNumberField },
+    { columnId: "error", name: "errorText", label: "Error", component: StringField },
+    { columnId: "doneDate", name: "doneDate", label: "Completed on", component: DateField },
+    { columnId: "activityDate", name: "activityDate", label: "Last active", component: DateDiffField },
+    { columnId: "downloadDir", name: "downloadDir", label: "Path", component: StringField },
+    { columnId: "bandwidthPriority", name: "priority", label: "Priority", component: PriorityField },
+    { columnId: "id", name: "numericId", label: "ID", component: PositiveNumberField },
+    { columnId: "queuePosition", name: "queuePosition", label: "Queue position", component: PositiveNumberField },
+    { columnId: "secondsSeeding", name: "secondsSeeding", label: "Seeding time", component: TimeField },
+    { columnId: "isPrivate", name: "isPrivate", label: "Private", component: BoolField },
+    { columnId: "labels", name: "labels", label: "Labels", component: LabelsField },
+    { columnId: "group", name: "bandwidthGroup", label: "Bandwidth group", component: StringField },
+    { columnId: "file-count", name: "fileCount", label: "File count", component: PositiveNumberField },
+    { columnId: "pieceCount", name: "pieceCount", label: "Piece count", component: PositiveNumberField },
     {
-        name: "uploadRatio",
-        label: "Ratio progress",
-        component: RatioProgressField,
-        columnId: "uploadRatioProgress",
-        accessorFn: (t) => t.uploadRatio,
+        columnId: "metadataPercentComplete",
+        name: "metadataPercentComplete",
+        label: "Metadata",
+        component: PercentBarField,
+        requiredFields: ["metadataPercentComplete", "rateDownload", "rateUpload", "status", "hasError", "sizeWhenDone", "leftUntilDone"],
     },
-    {
-        name: "trackerStats",
-        label: "Tracker",
-        component: TrackerField,
-        columnId: "tracker",
-        accessorFn: (t) => t.cachedMainTracker,
-    },
-    {
-        name: "trackerStats",
-        label: "Tracker status",
-        component: TrackerStatusField,
-        columnId: "trackerStatus",
-        accessorFn: (t) => t.cachedTrackerStatus,
-    },
-    {
-        name: "trackerStats",
-        label: "Tracker downloads",
-        component: TrackerDownloadsField,
-        columnId: "trackerDownloads",
-        accessorFn: (t) => t.cachedTrackerDlCount,
-    },
-    {
-        name: "errorString",
-        label: "Error",
-        component: ErrorField,
-        columnId: "error",
-        accessorFn: (t) => t.cachedError,
-    },
-    { name: "doneDate", label: "Completed on", component: DateField },
-    { name: "activityDate", label: "Last active", component: DateDiffField },
-    { name: "downloadDir", label: "Path", component: StringField },
-    { name: "bandwidthPriority", label: "Priority", component: PriorityField },
-    { name: "id", label: "ID", component: PositiveNumberField },
-    { name: "queuePosition", label: "Queue position", component: PositiveNumberField },
-    { name: "secondsSeeding", label: "Seeding time", component: TimeField },
-    { name: "isPrivate", label: "Private", component: BoolField },
-    { name: "labels", label: "Labels", component: LabelsField },
-    { name: "group", label: "Bandwidth group", component: StringField },
-    { name: "file-count", label: "File count", component: PositiveNumberField },
-    { name: "pieceCount", label: "Piece count", component: PositiveNumberField },
-    { name: "metadataPercentComplete", label: "Metadata", component: PercentBarField },
-] as const;
+];
 
 function NameField(props: TableFieldProps) {
     let StatusIcon = StatusIconMap[props.torrent.status];
-    if (props.torrent.status === Status.downloading && props.torrent.pieceCount === 0) {
+    if (props.torrent.status === "downloading" && !props.torrent.hasMetadata) {
         StatusIcon = Magnetizing;
     }
-    if (props.torrent.status === Status.stopped
+    if (props.torrent.status === "stopped"
         && props.torrent.sizeWhenDone > 0
         && props.torrent.leftUntilDone === 0) {
         StatusIcon = CompletedStopped;
     }
 
-    if ((props.torrent.error !== undefined && props.torrent.error > 0)
-        || props.torrent.cachedError !== "") {
+    if (props.torrent.hasError) {
         StatusIcon = StatusIconError;
     }
 
-    const currentName = useMemo(() => props.torrent[props.fieldName], [props.fieldName, props.torrent]);
+    const currentName = props.torrent.name;
 
     const mutation = useMutateTorrentPath();
 
@@ -218,10 +200,10 @@ function NameField(props: TableFieldProps) {
         }
     }, [mutation, props.torrent.id, props.torrent.name]);
 
-    const rpcVersion = useServerRpcVersion();
+    const { renamePaths } = useCapabilities();
 
     return (
-        <EditableNameField currentName={currentName} onUpdate={rpcVersion >= 15 ? updateTorrentName : undefined}>
+        <EditableNameField currentName={currentName} onUpdate={renamePaths ? updateTorrentName : undefined}>
             <div className="icon-container pb-1">
                 <StatusIcon />
             </div>
@@ -240,13 +222,13 @@ function BoolField(props: TableFieldProps) {
 function StringField(props: TableFieldProps) {
     return (
         <div>
-            {props.torrent[props.fieldName]}
+            {props.torrent[props.fieldName] as string}
         </div>
     );
 }
 
 function PositiveNumberField(props: TableFieldProps) {
-    const num = props.torrent[props.fieldName];
+    const num = numberField(props);
     return (
         <div style={{ width: "100%", textAlign: "right" }}>
             {num < 0 ? "" : num}
@@ -255,7 +237,7 @@ function PositiveNumberField(props: TableFieldProps) {
 }
 
 function FixedDecimalField(props: TableFieldProps) {
-    const num = props.torrent[props.fieldName];
+    const num = numberField(props);
     return (
         <div style={{ width: "100%", textAlign: "right" }}>
             {num < 0 ? "" : Number(num).toFixed(2)}
@@ -265,9 +247,9 @@ function FixedDecimalField(props: TableFieldProps) {
 
 function RatioProgressField(props: TableFieldProps) {
     const { data: session } = useSession(false);
-    const ratio = props.torrent[props.fieldName];
+    const ratio = numberField(props);
     const label = ratio < 0 ? "" : Number(ratio).toFixed(2);
-    let lim = Number(session?.seedRatioLimit ?? 2);
+    let lim = session?.seedRatioLimit ?? 2;
     if (lim <= 0) lim = 2;
     const now = Math.max(0, Math.min(1, ratio / lim)) * 100;
     return <ProgressBar
@@ -291,8 +273,8 @@ function UploadRatioField(props: TableFieldProps) {
 }
 
 function SeedsField(props: TableFieldProps) {
-    const sending = props.torrent.peersSendingToUs as number;
-    const totalSeeds = props.torrent.cachedSeedsTotal;
+    const sending = props.torrent.peersSendingToUs;
+    const totalSeeds = props.torrent.seedsTotal;
     return (
         <div style={{ width: "100%", textAlign: "right" }}>
             {totalSeeds < 0 ? `${sending}` : `${sending} / ${totalSeeds}`}
@@ -301,8 +283,8 @@ function SeedsField(props: TableFieldProps) {
 }
 
 function PeersField(props: TableFieldProps) {
-    const getting = props.torrent.peersGettingFromUs as number;
-    const totalPeers = props.torrent.cachedPeersTotal;
+    const getting = props.torrent.peersGettingFromUs;
+    const totalPeers = props.torrent.peersTotal;
     return (
         <div style={{ width: "100%", textAlign: "right" }}>
             {totalPeers < 0 ? `${getting}` : `${getting} / ${totalPeers}`}
@@ -311,40 +293,21 @@ function PeersField(props: TableFieldProps) {
 }
 
 export function EtaField(props: TableFieldProps) {
-    const seconds = props.torrent[props.fieldName];
+    const seconds = numberField(props);
     if (seconds >= 0) return <TimeField {...props} />;
     else if (seconds === -1) return <></>;
     else return <div>∞</div>;
 }
 
-export function TrackerField(props: TableFieldProps) {
-    return <div>{props.torrent.cachedMainTracker}</div>;
-}
-
-function TrackerStatusField(props: TableFieldProps) {
-    return <div>{props.torrent.cachedTrackerStatus}</div>;
-}
-
-function TrackerDownloadsField(props: TableFieldProps) {
-    return <div style={{ width: "100%", textAlign: "right" }}>
-        {props.torrent.cachedTrackerDlCount >= 0 ? props.torrent.cachedTrackerDlCount : ""}
-    </div>;
-}
-
-function ErrorField(props: TableFieldProps) {
-    return <div>{props.torrent.cachedError}</div>;
-}
-
 function PriorityField(props: TableFieldProps) {
-    const priority = props.torrent[props.fieldName];
+    const priority = props.torrent[props.fieldName] as Priority;
     const color = PriorityColors.get(priority);
     return <Badge style={{ backgroundColor: color === undefined ? undefined : paletteColor(color) }}>{PriorityStrings.get(priority)}</Badge>;
 }
 
 export function LabelsField(props: TableFieldProps) {
-    const labels: string[] | undefined = props.torrent.labels;
     return <>
-        {labels?.map((label) => <Badge
+        {props.torrent.labels.map((label) => <Badge
             key={label}
             className="torrent-label white-outline"
         >
@@ -355,26 +318,28 @@ export function LabelsField(props: TableFieldProps) {
 
 export function StatusField(props: TableFieldProps) {
     let status: string = StatusStrings[props.torrent.status];
-    if (props.torrent.status === Status.downloading && props.torrent.pieceCount === 0) status = "Magnetizing";
+    if (props.torrent.status === "downloading" && !props.torrent.hasMetadata) status = "Magnetizing";
 
-    const sequential = (props.torrent.status === Status.downloading && props.torrent.sequential_download === true) ? " sequentially" : "";
+    const sequential = (props.torrent.status === "downloading" && props.torrent.sequential) ? " sequentially" : "";
     return <div>{status + sequential}</div>;
 }
 
 export function DateField(props: TableFieldProps) {
     const config = useContext(ConfigContext);
-    const date = props.torrent[props.fieldName] > 0
-        ? timestampToDateString(props.torrent[props.fieldName], config)
+    const timestamp = numberField(props);
+    const date = timestamp > 0
+        ? timestampToDateString(timestamp, config)
         : "";
     return <div>{date}</div>;
 }
 
 export function DateDiffField(props: TableFieldProps) {
     const config = useContext(ConfigContext);
-    const date = props.torrent[props.fieldName] > 0
-        ? timestampToDateString(props.torrent[props.fieldName], config)
+    const timestamp = numberField(props);
+    const date = timestamp > 0
+        ? timestampToDateString(timestamp, config)
         : "";
-    const seconds = Math.floor(Date.now() / 1000) - props.torrent[props.fieldName];
+    const seconds = Math.floor(Date.now() / 1000) - timestamp;
     return <div title={date} style={{ width: "100%", textAlign: "right" }}>
         {seconds < 30
             ? "now"
@@ -383,7 +348,7 @@ export function DateDiffField(props: TableFieldProps) {
 }
 
 function ByteSizeField(props: TableFieldProps) {
-    const field = props.torrent[props.fieldName];
+    const field = numberField(props);
     const stringValue = useMemo(() => {
         return bytesToHumanReadableStr(field);
     }, [field]);
@@ -392,7 +357,7 @@ function ByteSizeField(props: TableFieldProps) {
 }
 
 function ByteRateField(props: TableFieldProps) {
-    const field = props.torrent[props.fieldName];
+    const field = numberField(props);
     const stringValue = useMemo(() => {
         return field > 0 ? `${bytesToHumanReadableStr(field)}/s` : "";
     }, [field]);
@@ -402,7 +367,7 @@ function ByteRateField(props: TableFieldProps) {
 
 function PercentBarField(props: TableFieldProps) {
     const config = useContext(ConfigContext);
-    const now = props.torrent[props.fieldName] * 100;
+    const now = numberField(props) * 100;
     const progressbarStyle = torrentProgressbarStyle(props.torrent, config);
 
     return <ProgressBar
@@ -416,41 +381,38 @@ const Columns = AllFields.map((f): ColumnDef<TrguiTableFeatures, Torrent> => {
     const cell = (props: CellContext<TrguiTableFeatures, Torrent, unknown>) => {
         return <f.component fieldName={f.name} torrent={props.row.original} />;
     };
-    if (isTableFieldWithAccessor(f)) {
-        return {
-            header: f.label,
-            accessorFn: f.accessorFn,
-            id: f.columnId,
-            cell,
-        };
-    }
     return {
         header: f.label,
-        accessorKey: f.name,
+        accessorFn: f.accessorFn ?? ((t) => t[f.name]),
+        id: f.columnId,
         cell,
     };
 });
 
+const MinimumFields: readonly TorrentField[] = [
+    "id", "name", "status", "hasMetadata", "downloadDir", "labels", "hasError", "errorText",
+    "mainTracker", "magnetLink", "rateDownload", "rateUpload", "sizeWhenDone", "haveValid",
+];
+
 const ColumnRequiredFields = AllFields.map(
     (f) => ({
-        id: (f as TableFieldWithAccessor).columnId ?? f.name,
+        id: f.columnId,
         requires: f.requiredFields ?? [f.name],
     }),
 );
 
-function getRequiredFields(visibilityState: ColumnVisibilityState): TorrentFieldsType[] {
+function getRequiredFields(visibilityState: ColumnVisibilityState): TorrentField[] {
     const set = ColumnRequiredFields.reduce(
-        (set: Set<TorrentFieldsType>, f) => {
+        (set: Set<TorrentField>, f) => {
             if (!(f.id in visibilityState) || visibilityState[f.id]) {
                 f.requires.forEach((r) => set.add(r));
             }
             return set;
         },
-        new Set<TorrentFieldsType>());
+        new Set<TorrentField>());
 
-    // add bare minimum fields
-    TorrentMinimumFields.forEach((f) => set.add(f));
-    if (TAURI) set.add("hashString");
+    // needed whatever the columns: by filters, the status bar and menus
+    MinimumFields.forEach((f) => set.add(f));
 
     return Array.from(set).sort();
 }
@@ -467,14 +429,14 @@ export function TorrentTable(props: {
     modals: React.RefObject<ModalCallbacks | null>,
     torrents: Torrent[],
     setCurrentTorrent: (id: string) => void,
-    selectedTorrents: Set<number>,
+    selectedTorrents: Set<TorrentId>,
     selectedReducer: TableSelectReducer,
-    onColumnVisibilityChange: React.Dispatch<TorrentFieldsType[]>,
+    onColumnVisibilityChange: React.Dispatch<TorrentField[]>,
     scrollToRow?: { id: string },
 }) {
     const serverConfig = useContext(ServerConfigContext);
 
-    const getRowId = useCallback((t: Torrent) => String(t.id), []);
+    const getRowId = useCallback((t: Torrent) => t.id, []);
 
     const { onColumnVisibilityChange } = props;
     const onVisibilityChange = useCallback(
@@ -484,8 +446,8 @@ export function TorrentTable(props: {
 
     const onRowDoubleClick = useCallback((torrent: Torrent, reveal: boolean = false) => {
         if (TAURI) {
-            if (torrent.downloadDir === undefined || torrent.downloadDir === "") return;
-            let path = torrent.downloadDir as string;
+            if (torrent.downloadDir === "") return;
+            let path = torrent.downloadDir;
             if (!path.endsWith("/") && !path.endsWith("\\")) {
                 path = path + "/";
             }
@@ -504,7 +466,7 @@ export function TorrentTable(props: {
     }, [props.modals, serverConfig]);
 
     const serverSelected = useServerSelectedTorrents();
-    const selected = useMemo(() => Array.from(serverSelected).map(String), [serverSelected]);
+    const selected = useMemo(() => Array.from(serverSelected), [serverSelected]);
 
     const [info, setInfo, handler] = useContextMenu();
 
@@ -550,7 +512,7 @@ function TorrentContextMenu(props: {
 }) {
     const serverData = useServerTorrentData();
     const serverSelected = useServerSelectedTorrents();
-    const rpcVersion = useServerRpcVersion();
+    const capabilities = useCapabilities();
 
     const { onRowDoubleClick } = props;
     const onOpen = useCallback((reveal: boolean) => {
@@ -561,10 +523,10 @@ function TorrentContextMenu(props: {
 
     const mutate = useTorrentAction();
 
-    const torrentAction = useCallback((method: TorrentActionMethodsType, successMessage: string) => {
+    const torrentAction = useCallback((action: TorrentAction, successMessage: string) => {
         mutate(
             {
-                method,
+                action,
                 torrentIds: Array.from(serverSelected),
             },
             {
@@ -627,14 +589,14 @@ function TorrentContextMenu(props: {
                     <MenuDivider />
                 </>}
                 <MenuItem
-                    onClick={() => { torrentAction("torrent-start-now", "Torrents started"); }}
+                    onClick={() => { torrentAction("startNow", "Torrents started"); }}
                     leftSection={<Icon.LightningFill size="1.1rem" />}
                     disabled={serverSelected.size === 0}
                 >
                     Force start
                 </MenuItem>
                 <MenuItem
-                    onClick={() => { torrentAction("torrent-start", "Torrents started"); }}
+                    onClick={() => { torrentAction("start", "Torrents started"); }}
                     leftSection={<Icon.PlayCircleFill size="1.1rem" />}
                     rightSection={<Kbd>F3</Kbd>}
                     disabled={serverSelected.size === 0}
@@ -642,7 +604,7 @@ function TorrentContextMenu(props: {
                     Start
                 </MenuItem>
                 <MenuItem
-                    onClick={() => { torrentAction("torrent-stop", "Torrents stopped"); }}
+                    onClick={() => { torrentAction("stop", "Torrents stopped"); }}
                     leftSection={<Icon.PauseCircleFill size="1.1rem" />}
                     rightSection={<Kbd>F4</Kbd>}
                     disabled={serverSelected.size === 0}
@@ -650,14 +612,14 @@ function TorrentContextMenu(props: {
                     Pause
                 </MenuItem>
                 <MenuItem
-                    onClick={() => { torrentAction("torrent-verify", "Torrents verification started"); }}
+                    onClick={() => { torrentAction("verify", "Torrents verification started"); }}
                     leftSection={<Icon.CheckAll size="1.1rem" />}
                     disabled={serverSelected.size === 0}
                 >
                     Verify
                 </MenuItem>
                 <MenuItem
-                    onClick={() => { torrentAction("torrent-reannounce", "Torrents are reannounced"); }}
+                    onClick={() => { torrentAction("reannounce", "Torrents are reannounced"); }}
                     leftSection={<Icon.Wifi size="1.1rem" />}
                     disabled={serverSelected.size === 0}
                 >
@@ -683,25 +645,25 @@ function TorrentContextMenu(props: {
 
                     <MenuSubContent>
                         <MenuItem
-                            onClick={() => { torrentAction("queue-move-top", "Torrents queue updated"); }}
+                            onClick={() => { torrentAction("queueTop", "Torrents queue updated"); }}
                             leftSection={<Icon.ChevronDoubleUp size="1.1rem" />}
                         >
                             Move to top
                         </MenuItem>
                         <MenuItem
-                            onClick={() => { torrentAction("queue-move-up", "Torrents queue updated"); }}
+                            onClick={() => { torrentAction("queueUp", "Torrents queue updated"); }}
                             leftSection={<Icon.ChevronUp size="1.1rem" />}
                         >
                             Move up
                         </MenuItem>
                         <MenuItem
-                            onClick={() => { torrentAction("queue-move-down", "Torrents queue updated"); }}
+                            onClick={() => { torrentAction("queueDown", "Torrents queue updated"); }}
                             leftSection={<Icon.ChevronDown size="1.1rem" />}
                         >
                             Move down
                         </MenuItem>
                         <MenuItem
-                            onClick={() => { torrentAction("queue-move-bottom", "Torrents queue updated"); }}
+                            onClick={() => { torrentAction("queueBottom", "Torrents queue updated"); }}
                             leftSection={<Icon.ChevronDoubleDown size="1.1rem" />}
                         >
                             Move to bottom
@@ -737,7 +699,7 @@ function TorrentContextMenu(props: {
                 <MenuItem
                     onClick={() => props.modals.current?.editTrackers()}
                     leftSection={<Icon.Wifi size="1.1rem" />}
-                    disabled={serverSelected.size === 0 || (serverSelected.size > 1 && rpcVersion < 17)}
+                    disabled={serverSelected.size === 0 || (serverSelected.size > 1 && !capabilities.multiTorrentTrackerEdit)}
                 >
                     Trackers...
                 </MenuItem>

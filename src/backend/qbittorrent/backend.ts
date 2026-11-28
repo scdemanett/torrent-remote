@@ -70,8 +70,14 @@ export class QBittorrentBackend implements Backend {
     private readonly rawTorrents = new Map<string, Raw>();
     /** torrents translated already; an entry is dropped when its torrent changes */
     private readonly torrents = new Map<string, Torrent>();
-    /** the sync call in flight, others wait for it so no change is applied twice or out of order */
-    private syncing: Promise<void> = Promise.resolve();
+    /** the sync call in flight: there is one at a time, so no change is applied twice or out of order */
+    private syncing?: Promise<void>;
+    /** the sync call that starts when the one in flight is done, shared by everyone who asked meanwhile */
+    private nextSync?: Promise<void>;
+    /** whether a sync call has succeeded yet */
+    private synced = false;
+    /** the login in flight, so that requests refused at the same time log in once */
+    private loggingIn?: Promise<void>;
 
     constructor(connection: ServerConnection, send?: HttpSend) {
         this.base = connection.url.replace(/\/+$/, "").replace(/\/api\/v2$/, "");
@@ -114,6 +120,14 @@ export class QBittorrentBackend implements Backend {
         // the session cookie is kept by the http client
     }
 
+    /** Logs in, together with whoever else is doing so right now */
+    private async loginOnce() {
+        this.loggingIn ??= this.login().finally(() => {
+            this.loggingIn = undefined;
+        });
+        await this.loggingIn;
+    }
+
     /** Sends a request, logging in first if the server asks for it */
     private async call(method: "GET" | "POST", path: string, params?: Params | FormData): Promise<Response> {
         const build = (): [string, URLSearchParams | FormData | undefined] => {
@@ -130,7 +144,7 @@ export class QBittorrentBackend implements Backend {
         let response = await this.request(method, ...build());
         if (response.status === 403) {
             // not logged in, or the session expired
-            await this.login();
+            await this.loginOnce();
             response = await this.request(method, ...build());
         }
         if (!response.ok) {
@@ -165,9 +179,44 @@ export class QBittorrentBackend implements Backend {
      * Fetches what changed on the server since the last call and applies it
      * to the copies kept here: the server's state and the list of torrents.
      * With thousands of torrents that is a small fraction of the full list.
+     *
+     * Resolves once the copies are at least as recent as the moment of the
+     * call. Callers do not get a request each: the session, the statistics
+     * and the list are asked for at the same time, and all of them are
+     * served by one.
      */
     private async sync() {
-        const run = async () => {
+        if (this.syncing === undefined) {
+            await this.startSync();
+            return;
+        }
+
+        // The first call returns everything, megabytes with thousands of
+        // torrents. There is nothing here yet for it to be older than, so
+        // nobody waits to ask again after it.
+        if (!this.synced) {
+            await this.syncing;
+            return;
+        }
+
+        // The call in flight may predate what the caller did, e.g. stopping a
+        // torrent, so it takes one that starts after it.
+        this.nextSync ??= this.syncing.catch(() => { }).then(async () => {
+            this.nextSync = undefined;
+            await this.startSync();
+        });
+        await this.nextSync;
+    }
+
+    private async startSync() {
+        this.syncing = this.runSync().finally(() => {
+            this.syncing = undefined;
+        });
+        await this.syncing;
+    }
+
+    private async runSync() {
+        {
             const data = await this.getJson("sync/maindata", { rid: this.syncId });
             if (typeof data.rid === "number") this.syncId = data.rid;
 
@@ -188,10 +237,8 @@ export class QBittorrentBackend implements Backend {
                 this.rawTorrents.delete(hash);
                 this.torrents.delete(hash);
             }
-        };
-
-        this.syncing = this.syncing.catch(() => { }).then(run);
-        await this.syncing;
+            this.synced = true;
+        }
     }
 
     private async fetchPreferences() {
@@ -200,19 +247,23 @@ export class QBittorrentBackend implements Backend {
 
     async getSession(): Promise<SessionState> {
         if (this.apiVersion === "") {
-            this.version = await this.getText("app/version");
-            this.apiVersion = await this.getText("app/webapiVersion");
-            this.capabilities = capabilitiesFromRaw(this.apiVersion);
-            await this.fetchPreferences();
+            // on its own first, this is the request that logs in
+            const version = await this.getText("app/version");
+            const [apiVersion] = await Promise.all([
+                this.getText("app/webapiVersion"), this.fetchPreferences(), this.sync(),
+            ]);
+            this.version = version;
+            this.capabilities = capabilitiesFromRaw(apiVersion);
+            this.apiVersion = apiVersion;
+        } else {
+            await this.sync();
         }
-        await this.sync();
         return sessionStateFromRaw(this.version, this.apiVersion, this.preferences, this.serverState);
     }
 
     async getSettings(): Promise<SessionSettings> {
         if (this.apiVersion === "") await this.getSession();
-        await this.fetchPreferences();
-        await this.sync();
+        await Promise.all([this.fetchPreferences(), this.sync()]);
         return settingsFromRaw(this.version, this.apiVersion, this.preferences, this.serverState);
     }
 

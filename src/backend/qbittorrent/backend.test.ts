@@ -206,9 +206,35 @@ describe("QBittorrentBackend", () => {
             expect(calls.filter((c) => c.path === "sync/maindata").map((c) => c.query.rid)).toEqual(["0", "1", "2"]);
         });
 
-        it("applies overlapping updates one after the other", async () => {
-            const { backend, calls } = syncing(first, { rid: 2 }, { rid: 3 });
-            await Promise.all([backend.getTorrents(), backend.getTorrents(), backend.getTorrents()]);
+        it("is fetched in full once for everyone who asks while it loads", async () => {
+            const { backend, calls } = syncing(first, { rid: 2 });
+            const [torrents, , stats] = await Promise.all([
+                backend.getTorrents(), backend.getTorrents(), backend.getSessionStats(),
+            ]);
+            expect(torrents).toHaveLength(2);
+            expect(stats).toBeDefined();
+            expect(calls.map((c) => c.query.rid)).toEqual(["0"]);
+        });
+
+        it("is not fetched in full again for the session that loads at the same time", async () => {
+            const { backend, calls } = syncing(first, { rid: 2 });
+            const [torrents, session] = await Promise.all([backend.getTorrents(), backend.getSession()]);
+            expect(torrents).toHaveLength(2);
+            expect(session.version).not.toBe("");
+            // the session either shares the first call or, if that is done already, asks for the changes
+            const rids = calls.filter((c) => c.path === "sync/maindata").map((c) => c.query.rid);
+            expect(rids.filter((rid) => rid === "0")).toHaveLength(1);
+            expect(rids.length).toBeLessThanOrEqual(2);
+        });
+
+        it("asks once more for everyone who asks while an update is under way", async () => {
+            const { backend, calls } = syncing(first, { rid: 2 }, { rid: 3 }, { rid: 4 });
+            await backend.getTorrents();
+            // the update under way may predate what the others did, so they
+            // get one that starts after it, but one between them
+            await Promise.all([
+                backend.getTorrents(), backend.getTorrents(), backend.getSessionStats(), backend.getTorrents(),
+            ]);
             expect(calls.map((c) => c.query.rid)).toEqual(["0", "1", "2"]);
         });
 

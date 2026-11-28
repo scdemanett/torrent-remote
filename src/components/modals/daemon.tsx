@@ -268,7 +268,7 @@ function NetworkPanel(
         session: SessionSettings,
     },
 ) {
-    const { portTest } = useCapabilities();
+    const { portTest, encryptionModes } = useCapabilities();
     const [testPortQueryEnbaled, setTestPortQueryEnabled] = useState(false);
     const [testPortResult, setTestPortResult] = useState<PortTestResult>({ label: "", color: "green" });
 
@@ -397,7 +397,7 @@ function NetworkPanel(
                     <RhfSelect
                         control={form.control}
                         name="session.encryption"
-                        data={["tolerated", "preferred", "required"]}
+                        data={[...encryptionModes]}
                     />
                 </div>
                 <div className="col-span-6"></div>

@@ -29,7 +29,7 @@ import type {
 import type { Raw } from "./mapping";
 import {
     capabilitiesFromRaw, detailsFromRaw, FilePriority, filePriorityToRaw, limitToRaw, sessionChangesToRaw,
-    sessionStateFromRaw, settingsFromRaw, statsFromRaw, torrentFromRaw, versionAtLeast,
+    sessionStateFromRaw, settingsFromRaw, statsFromRaw, torrentFromRaw, trackersByTorrent, versionAtLeast,
 } from "./mapping";
 
 type Params = Record<string, string | number | boolean>;
@@ -38,6 +38,17 @@ const KB = 1024;
 
 function hashes(ids: TorrentId[]): string {
     return ids.join("|");
+}
+
+/** The id in the answer to torrents/add, which older versions answer with "Ok." */
+function addedTorrentId(answer: string): TorrentId | undefined {
+    if (!answer.startsWith("{")) return undefined;
+    try {
+        const ids = (JSON.parse(answer) as Raw).added_torrent_ids as unknown;
+        return Array.isArray(ids) && typeof ids[0] === "string" ? ids[0].toLowerCase() : undefined;
+    } catch {
+        return undefined;
+    }
 }
 
 function sleep(ms: number) {
@@ -70,6 +81,13 @@ export class QBittorrentBackend implements Backend {
     private readonly rawTorrents = new Map<string, Raw>();
     /** torrents translated already; an entry is dropped when its torrent changes */
     private readonly torrents = new Map<string, Torrent>();
+    /**
+     * Every tracker and the hashes of the torrents that have it, as sync()
+     * reports them. A torrent itself only names a tracker that works right now.
+     */
+    private readonly trackers = new Map<string, string[]>();
+    /** the same by torrent, made when it is needed and dropped when `trackers` changes */
+    private torrentTrackers?: Map<string, string[]>;
     /** the sync call in flight: there is one at a time, so no change is applied twice or out of order */
     private syncing?: Promise<void>;
     /** the sync call that starts when the one in flight is done, shared by everyone who asked meanwhile */
@@ -241,20 +259,45 @@ export class QBittorrentBackend implements Backend {
                 this.serverState = {};
                 this.rawTorrents.clear();
                 this.torrents.clear();
+                this.trackers.clear();
+                this.torrentTrackers = undefined;
             }
             this.serverState = { ...this.serverState, ...data.server_state };
 
             // only the fields that changed are sent, and the hash is the key
+            // (kept by the lower case hash that is the torrent's id here)
             for (const [hash, changes] of Object.entries((data.torrents ?? {}) as Record<string, Raw>)) {
-                this.rawTorrents.set(hash, { ...this.rawTorrents.get(hash), ...changes, hash });
-                this.torrents.delete(hash);
+                const id = hash.toLowerCase();
+                this.rawTorrents.set(id, { ...this.rawTorrents.get(id), ...changes, hash });
+                this.torrents.delete(id);
             }
             for (const hash of (data.torrents_removed ?? []) as string[]) {
-                this.rawTorrents.delete(hash);
-                this.torrents.delete(hash);
+                this.rawTorrents.delete(hash.toLowerCase());
+                this.torrents.delete(hash.toLowerCase());
             }
+
+            // a tracker comes with the complete list of its torrents
+            const trackerChanges = Object.entries((data.trackers ?? {}) as Record<string, string[]>);
+            const trackersRemoved = (data.trackers_removed ?? []) as string[];
+            for (const [url, hashes] of trackerChanges) {
+                const ids = hashes.map((hash) => hash.toLowerCase());
+                this.forgetTranslated(this.trackers.get(url));
+                this.forgetTranslated(ids);
+                this.trackers.set(url, ids);
+            }
+            for (const url of trackersRemoved) {
+                this.forgetTranslated(this.trackers.get(url));
+                this.trackers.delete(url);
+            }
+            if (trackerChanges.length > 0 || trackersRemoved.length > 0) this.torrentTrackers = undefined;
+
             this.synced = true;
         }
+    }
+
+    /** Their trackers changed, which shows in how they are translated */
+    private forgetTranslated(hashes: string[] | undefined) {
+        for (const hash of hashes ?? []) this.torrents.delete(hash);
     }
 
     private async fetchPreferences() {
@@ -313,7 +356,8 @@ export class QBittorrentBackend implements Backend {
         return Array.from(this.rawTorrents, ([hash, raw]) => {
             let torrent = this.torrents.get(hash);
             if (torrent === undefined) {
-                torrent = torrentFromRaw(raw);
+                this.torrentTrackers ??= trackersByTorrent(this.trackers);
+                torrent = torrentFromRaw(raw, this.torrentTrackers.get(hash));
                 this.torrents.set(hash, torrent);
             }
             return torrent;
@@ -322,6 +366,21 @@ export class QBittorrentBackend implements Backend {
 
     private async getRawTorrents(ids: TorrentId[]): Promise<Raw[]> {
         return await this.getJson<Raw[]>("torrents/info", { hashes: hashes(ids) });
+    }
+
+    /**
+     * The given torrents as the server describes them now, from the copies
+     * kept here. Asking the server for them by hash puts every hash in the
+     * address of the request, which is too long for a few hundred torrents.
+     */
+    private async currentRawTorrents(ids: TorrentId[]): Promise<Raw[]> {
+        await this.sync();
+        const torrents: Raw[] = [];
+        for (const id of ids) {
+            const raw = this.rawTorrents.get(id.toLowerCase());
+            if (raw !== undefined) torrents.push(raw);
+        }
+        return torrents;
     }
 
     async getTorrentDetails(id: TorrentId): Promise<TorrentDetails> {
@@ -373,7 +432,7 @@ export class QBittorrentBackend implements Backend {
         const shareLimits = changes.seedRatioMode !== undefined || changes.seedRatioLimit !== undefined
             || changes.seedIdleMode !== undefined || changes.seedIdleLimit !== undefined;
         if (changes.sequential !== undefined || shareLimits) {
-            const current = await this.getRawTorrents(ids);
+            const current = await this.currentRawTorrents(ids);
             if (changes.sequential !== undefined) {
                 // there is only a toggle
                 const toToggle = current.filter((t) => (t.seq_dl === true) !== changes.sequential).map((t) => t.hash as string);
@@ -408,10 +467,14 @@ export class QBittorrentBackend implements Backend {
         if (limited === false) {
             await this.post(`torrents/${endpoint}`, { hashes: hashes(ids), limit: 0 });
         } else if (limit !== undefined) {
+            // 0 is how the server spells "no limit", it would be turned off again without a word
+            if (limited === true && !(limit > 0)) {
+                throw new ApiError("A speed limit above 0 is needed to turn limiting on");
+            }
             await this.post(`torrents/${endpoint}`, { hashes: hashes(ids), limit: limit * KB });
         } else {
             // turned on without a value: nothing to do for torrents that have one
-            const unlimited = (await this.getRawTorrents(ids)).filter((t) => !(t[field] > 0));
+            const unlimited = (await this.currentRawTorrents(ids)).filter((t) => !(t[field] > 0));
             if (unlimited.length > 0) throw new ApiError("A speed limit is needed to turn limiting on");
         }
     }
@@ -461,7 +524,9 @@ export class QBittorrentBackend implements Backend {
 
     async torrentAction(action: TorrentAction, ids: TorrentId[]) {
         const all = { hashes: hashes(ids) };
-        // "resume" and "pause" were renamed in qBittorrent 5.0
+        // "resume" and "pause" were renamed in qBittorrent 5.0, which only
+        // knows the new names: find out the version before picking one
+        if (this.apiVersion === "" && (action === "start" || action === "stop")) await this.getSession();
         const renamed = this.apiAtLeast("2.11.0");
         switch (action) {
             case "start":
@@ -510,8 +575,11 @@ export class QBittorrentBackend implements Backend {
         const parent = path.includes("/") ? path.substring(0, path.lastIndexOf("/") + 1) : "";
         const newPath = parent + name;
 
-        if (parent === "") {
-            // the top level entry is how the torrent is called
+        // The top level entry is how the torrent is called, unless there are
+        // several: a torrent added without its folder has its files there.
+        const topLevel = new Set(names.map((n) => n.split("/")[0]));
+        const oneOfSeveral = topLevel.size > 1 && topLevel.has(path);
+        if (parent === "" && !oneOfSeveral) {
             await this.post("torrents/rename", { hash: id, name });
         }
         if (names.includes(path)) {
@@ -534,10 +602,10 @@ export class QBittorrentBackend implements Backend {
     }
 
     async addTorrent(params: AddTorrentParams): Promise<AddTorrentResult> {
-        const id = params.hash !== undefined && params.hash !== "" ? params.hash.toLowerCase() : undefined;
+        const expectedId = params.hash !== undefined && params.hash !== "" ? params.hash.toLowerCase() : undefined;
         const unwanted = params.unwanted ?? [];
         // files can only be deselected once the torrent is there, so it must not start before that
-        const startLater = unwanted.length > 0 && id !== undefined && !params.paused;
+        const startLater = unwanted.length > 0 && expectedId !== undefined && !params.paused;
         const stopped = String(params.paused || startLater);
 
         const form = new FormData();
@@ -562,16 +630,32 @@ export class QBittorrentBackend implements Backend {
         form.append("paused", stopped);
         form.append("sequentialDownload", String(params.sequential));
 
-        const response = await this.call("POST", "torrents/add", form);
-        const text = (await response.text()).trim();
-        if (text === "Fails.") {
-            throw new ApiError("The server did not accept the torrent, it may be invalid or already added");
+        const notAccepted = "The server did not accept the torrent, it may be invalid or already added";
+        let text: string;
+        try {
+            text = (await (await this.call("POST", "torrents/add", form)).text()).trim();
+        } catch (e) {
+            // since API 2.14.0 a refusal is a 409 with counts in JSON, not a message
+            if (e instanceof ApiError && e.message.startsWith("{")) throw new ApiError(notAccepted, { cause: e });
+            throw e;
         }
+        if (text === "Fails.") throw new ApiError(notAccepted);
+
+        // The server's own id for it where it says (API 2.14.0), which is not
+        // the hash worked out here for a torrent of the second version only
+        const id = addedTorrentId(text) ?? expectedId;
 
         const added = id !== undefined ? await this.waitForTorrent(id) : undefined;
         if (added !== undefined && unwanted.length > 0) {
             await this.post("torrents/filePrio", { hash: id as string, id: unwanted.join("|"), priority: FilePriority.skip });
             if (startLater) await this.torrentAction("start", [id as string]);
+        } else if (startLater) {
+            // It was added stopped to deselect files first and then never
+            // showed up. Start it if it is there after all, and say so.
+            await this.torrentAction("start", [id as string]).catch(() => { });
+            throw new ApiError(
+                "The torrent was added, but it did not show up on the server in time: "
+                + "all of its files are selected and it may be stopped");
         }
 
         return { outcome: "added", id, name: (added?.name ?? "") as string };

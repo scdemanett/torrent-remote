@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
     capabilitiesFromRaw, detailsFromRaw, filePriorityToRaw, limitToRaw, piecesFromRaw, sessionChangesToRaw,
-    sessionStateFromRaw, settingsFromRaw, statsFromRaw, torrentFromRaw, trackersFromRaw, versionAtLeast,
+    sessionStateFromRaw, settingsFromRaw, statsFromRaw, torrentFromRaw, trackersByTorrent, trackersFromRaw,
+    versionAtLeast,
 } from "./mapping";
 import {
     files, infoTorrent, peers, preferences, properties, seedingTorrent, serverState, trackers,
@@ -171,6 +172,49 @@ describe("a torrent as a live qBittorrent 5 lists it", () => {
     it("trusts has_metadata over the state", () => {
         expect(torrentFromRaw(seedingTorrent({ has_metadata: false })).hasMetadata).toBe(false);
         expect(torrentFromRaw(seedingTorrent({ state: "stoppedUP" })).status).toBe("stopped");
+    });
+});
+
+describe("the tracker a torrent is listed under", () => {
+    const urls = ["https://tracker.example.org/announce", "udp://open.example.net:1337/announce", "not a url"];
+
+    it("is the one that works right now", () => {
+        expect(torrentFromRaw(infoTorrent({ tracker: "udp://open.example.net:1337/announce" }), urls).mainTracker)
+            .toBe("open.example.net");
+    });
+
+    it("is one of those it has when none works, always the same one", () => {
+        // a stopped torrent after a restart names no tracker
+        expect(torrentFromRaw(infoTorrent({ tracker: "" }), urls).mainTracker).toBe("open.example.net");
+        expect(torrentFromRaw(infoTorrent({ tracker: "" }), [...urls].reverse()).mainTracker).toBe("open.example.net");
+    });
+
+    it("is none for a torrent without trackers", () => {
+        expect(torrentFromRaw(infoTorrent({ tracker: "" }), []).mainTracker).toBe("");
+        expect(torrentFromRaw(infoTorrent({ tracker: "" })).mainTracker).toBe("");
+    });
+
+    it("turns the server's list of torrents by tracker around", () => {
+        const byTorrent = trackersByTorrent(new Map([["http://a/announce", ["11", "22"]], ["http://b/announce", ["22"]]]));
+        expect(byTorrent.get("11")).toEqual(["http://a/announce"]);
+        expect(byTorrent.get("22")).toEqual(["http://a/announce", "http://b/announce"]);
+        expect(byTorrent.get("33")).toBeUndefined();
+    });
+});
+
+describe("details of a torrent without its metadata", () => {
+    it("have no pieces rather than a negative number of them", () => {
+        const details = detailsFromRaw({
+            info: infoTorrent({ state: "metaDL", tracker: "" }),
+            properties: { pieces_num: -1, piece_size: -1 },
+            trackers: [{ url: "** [DHT] **", status: 2 }, { url: "https://tracker.example.org/announce", status: 1 }],
+            files: [],
+            pieceStates: [],
+            peers: {},
+        });
+        expect(details.pieceCount).toBe(0);
+        expect(details.pieceSize).toBe(0);
+        expect(details.mainTracker).toBe("tracker.example.org");
     });
 });
 
@@ -362,6 +406,14 @@ describe("session", () => {
             .toEqual({ dl_limit: 0 });
         expect(sessionChangesToRaw({ speedLimitUpEnabled: true }, preferences({ up_limit: 2048 })))
             .toEqual({ up_limit: 2048 });
+    });
+
+    it("has no encryption for what other servers only prefer not to use", () => {
+        const { encryptionModes } = capabilitiesFromRaw("2.11.2");
+        expect(encryptionModes).toEqual(["disabled", "preferred", "required"]);
+        expect(settingsFromRaw("v5.0.2", "2.11.2", preferences({ encryption: 2 }), {}).encryption).toBe("disabled");
+        expect(sessionChangesToRaw({ encryption: "disabled" }, preferences())).toEqual({ encryption: 2 });
+        expect(sessionChangesToRaw({ encryption: "preferred" }, preferences())).toEqual({ encryption: 0 });
     });
 
     it("uses the old name for adding stopped on qBittorrent 4", () => {

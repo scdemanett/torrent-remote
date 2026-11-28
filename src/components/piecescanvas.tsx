@@ -34,7 +34,8 @@ export function PiecesCanvas(props: { torrent: TorrentDetails }) {
     const gridRef = useRef<HTMLCanvasElement>(null);
 
     const wantedPieces = useMemo(() => {
-        const result = new Array<boolean>(props.torrent.pieceCount);
+        // no pieces to show for a torrent without its metadata
+        const result = new Array<boolean>(Math.max(props.torrent.pieceCount, 0));
 
         const pieceSize = props.torrent.pieceSize;
         const lengths = props.torrent.files.map((f) => f.length);

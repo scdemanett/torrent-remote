@@ -41,9 +41,16 @@ export interface CompletionUpdate {
     removed: TorrentId[],
 }
 
-function completionState(torrent: Pick<Torrent, "status">): CompletionState {
+/**
+ * @param before what the torrent was last. It stays that while its data is
+ * checked: a server set to check downloads when they complete goes from
+ * downloading to checking to seeding, and calling the check anything else
+ * would hide that the download just finished.
+ */
+function completionState(torrent: Pick<Torrent, "status">, before: CompletionState | undefined): CompletionState {
     if (torrent.status === "downloading") return "downloading";
     if (torrent.status === "seeding" || torrent.status === "queuedToSeed") return "done";
+    if (torrent.status === "verifying" || torrent.status === "queuedToVerify") return before ?? "other";
     return "other";
 }
 
@@ -60,8 +67,8 @@ export function completionUpdate(
     const update: CompletionUpdate = { full: sent === undefined, changes: [], removed: [] };
 
     for (const torrent of torrents) {
-        const state = completionState(torrent);
         const before = sent?.get(torrent.id);
+        const state = completionState(torrent, before?.state);
         next.set(torrent.id, { name: torrent.name, state });
 
         if (before === undefined) {

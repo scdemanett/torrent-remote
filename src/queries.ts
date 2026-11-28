@@ -43,8 +43,28 @@ const TorrentKeys = {
         [...TorrentKeys.all(server), { torrentId }] as const,
 };
 
+const backendNumbers = new WeakMap<Backend, number>();
+let lastBackendNumber = 0;
+
+/** Tells the connections to a server apart: saving the settings makes a new one */
+function backendNumber(backend: Backend): number {
+    let number = backendNumbers.get(backend);
+    if (number === undefined) {
+        number = ++lastBackendNumber;
+        backendNumbers.set(backend, number);
+    }
+    return number;
+}
+
 const SessionKeys = {
     all: (server: string) => [server, "session"] as const,
+    /**
+     * The session belongs to the connection it was fetched over. What the
+     * server supports is known to a connection once it has fetched one, so a
+     * new connection must not be handed the session of the one before it.
+     */
+    state: (server: string, backend: Backend) =>
+        [...SessionKeys.all(server), "state", backendNumber(backend)] as const,
     full: (server: string) => [...SessionKeys.all(server), "full"] as const,
 };
 
@@ -351,7 +371,7 @@ export function useSession(enabled: boolean) {
     const backend = useBackend();
 
     return useQuery({
-        queryKey: SessionKeys.all(serverConfig.name),
+        queryKey: SessionKeys.state(serverConfig.name, backend),
         refetchInterval: 1000 * serverConfig.intervals.session,
         staleTime: 1000 * 60,
         enabled,

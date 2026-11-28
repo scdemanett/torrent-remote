@@ -124,8 +124,40 @@ function tagsFromRaw(tags: unknown): string[] {
     return tags.split(",").map((t) => t.trim()).filter((t) => t !== "");
 }
 
-/** One entry of torrents/info */
-export function torrentFromRaw(t: Raw): Torrent {
+/**
+ * The trackers of each torrent, by its hash, from the list sync/maindata
+ * keeps the other way around: the torrents of each tracker.
+ */
+export function trackersByTorrent(trackers: ReadonlyMap<string, readonly string[]>): Map<string, string[]> {
+    const result = new Map<string, string[]>();
+    for (const [url, hashes] of trackers) {
+        for (const hash of hashes) {
+            const urls = result.get(hash);
+            if (urls === undefined) result.set(hash, [url]);
+            else urls.push(url);
+        }
+    }
+    return result;
+}
+
+/**
+ * The host shown as the torrent's tracker. The torrent names the first
+ * tracker that works right now and none when no announce has succeeded, as
+ * for a stopped torrent after a restart; then it is the first of the
+ * trackers it has, in alphabetical order so that it stays the same one.
+ */
+function mainTrackerHost(tracker: unknown, trackers: readonly string[] | undefined): string {
+    const working = trackerHost(tracker);
+    if (working !== "" || trackers === undefined) return working;
+    return trackers.map(trackerHost).filter((host) => host !== "").sort()[0] ?? "";
+}
+
+/**
+ * One entry of torrents/info
+ *
+ * @param trackers the urls of all its trackers, when they are known
+ */
+export function torrentFromRaw(t: Raw, trackers?: readonly string[]): Torrent {
     const status = statusFromRaw(t);
     const errorText = errorFromRaw(t);
     // reported directly by qBittorrent 5, told from the state before that
@@ -180,7 +212,7 @@ export function torrentFromRaw(t: Raw): Torrent {
         seedsTotal: t.num_complete ?? -1,
         peersTotal: t.num_incomplete ?? -1,
 
-        mainTracker: trackerHost(t.tracker),
+        mainTracker: mainTrackerHost(t.tracker, trackers),
         trackerStatus: "",
         trackerDownloads: -1,
 
@@ -328,8 +360,8 @@ export interface RawDetails {
 }
 
 export function detailsFromRaw(raw: RawDetails): TorrentDetails {
-    const torrent = torrentFromRaw(raw.info);
     const trackers = trackersFromRaw(raw.trackers);
+    const torrent = torrentFromRaw(raw.info, trackers.map((t) => t.announce));
     const stopped = torrent.status === "stopped";
     const downloads = trackers.map((t) => t.downloads).filter((d) => d >= 0);
     const { properties } = raw;
@@ -338,8 +370,9 @@ export function detailsFromRaw(raw: RawDetails): TorrentDetails {
         ...torrent,
         dateCreated: timestamp(properties.creation_date) || torrent.dateCreated,
         corruptEver: properties.total_wasted ?? torrent.corruptEver,
-        pieceCount: properties.pieces_num ?? Math.max(torrent.pieceCount, 0),
-        pieceSize: properties.piece_size ?? torrent.pieceSize,
+        // -1 stands for what is not known, as for a torrent without its metadata
+        pieceCount: Math.max(properties.pieces_num ?? torrent.pieceCount, 0),
+        pieceSize: Math.max(properties.piece_size ?? torrent.pieceSize, 0),
         fileCount: raw.files.length,
         peerLimit: properties.nb_connections_limit ?? torrent.peerLimit,
         trackerStatus: stopped || trackers.length === 0 ? "" : trackers[0].status,
@@ -361,7 +394,7 @@ export function limitToRaw(mode: LimitMode, limit: number): number {
 }
 
 // app/preferences "encryption": 0 prefer, 1 force on, 2 force off
-const encryptions: readonly Encryption[] = ["preferred", "required", "tolerated"];
+const encryptions: readonly Encryption[] = ["preferred", "required", "disabled"];
 
 function speedLimit(bytesPerSecond: unknown): number {
     return typeof bytesPerSecond === "number" && bytesPerSecond > 0 ? Math.round(bytesPerSecond / KB) : 0;
@@ -549,6 +582,7 @@ export function capabilitiesFromRaw(apiVersion: string): Capabilities {
         honorsSessionLimits: false,
         // the inactive seeding time limit came with qBittorrent 4.6
         seedIdleLimit: versionAtLeast(apiVersion, "2.9.2"),
+        encryptionModes: ["disabled", "preferred", "required"],
         moveWithoutData: false,
         portTest: false,
         blocklist: false,

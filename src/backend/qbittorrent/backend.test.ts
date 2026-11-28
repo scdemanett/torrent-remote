@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { QBittorrentBackend } from "./backend";
 import type { HttpRequest } from "backend/http";
 import { fakeServer } from "test/fakeserver";
@@ -252,9 +252,9 @@ describe("QBittorrentBackend", () => {
 
         it("asks again after a change that was made while it was fetched in full", async () => {
             const { backend, calls } = syncing(first, { rid: 2, torrents: { aa: { state: "stoppedDL" } } });
-            // the full list is under way when the torrent is stopped, so it may not show that
+            // the full list is under way when something is changed, so it may not show that
             const loading = backend.getTorrents();
-            await backend.torrentAction("stop", ["aa"]);
+            await backend.removeTorrents(["bb"], false);
             const torrents = await backend.getTorrents();
             await loading;
 
@@ -342,6 +342,14 @@ describe("QBittorrentBackend", () => {
         expect(old.posts().map((c) => c.path)).toEqual(["torrents/pause", "torrents/setForceStart", "torrents/resume"]);
     });
 
+    it("finds out the server's version before picking an action name", async () => {
+        // a connection that has not fetched a session yet, as after the settings were saved
+        const { backend, calls, posts } = qbittorrent();
+        await backend.torrentAction("stop", ["aa"]);
+        expect(calls.some((c) => c.path === "app/webapiVersion")).toBe(true);
+        expect(posts().map((c) => c.path)).toEqual(["torrents/stop"]);
+    });
+
     it("maps the other actions", async () => {
         const { backend, posts } = qbittorrent();
         await backend.torrentAction("startNow", ["aa"]);
@@ -404,6 +412,58 @@ describe("QBittorrentBackend", () => {
         ]);
     });
 
+    it("explains a torrent a newer server did not accept", async () => {
+        const { backend } = qbittorrent({
+            answers: {
+                "torrents/add": () => ({
+                    status: 409,
+                    body: JSON.stringify({ success_count: 0, pending_count: 0, failure_count: 1, added_torrent_ids: [] }),
+                }),
+            },
+        });
+        await expect(backend.addTorrent({
+            url: "magnet:?x", downloadDir: "", labels: [], paused: false, sequential: false, priority: 0,
+        })).rejects.toThrow("may be invalid or already added");
+    });
+
+    it("goes by the id the server gives an added torrent", async () => {
+        const serverId = "c".repeat(40);
+        const { backend, calls, posts } = qbittorrent({
+            torrents: [infoTorrent({ hash: serverId, name: "second version" })],
+            answers: {
+                "torrents/add": () => ({
+                    body: JSON.stringify({ success_count: 1, pending_count: 0, failure_count: 0, added_torrent_ids: [serverId] }),
+                }),
+            },
+        });
+        const result = await backend.addTorrent({
+            metainfo: "ZDFlZQ==", hash: "d".repeat(40), downloadDir: "", labels: [], paused: false, sequential: false,
+            priority: 0, unwanted: [1],
+        });
+        expect(result).toEqual({ outcome: "added", id: serverId, name: "second version" });
+        expect(calls.find((c) => c.path === "torrents/info")?.query.hashes).toBe(serverId);
+        expect(posts().slice(1).map((c) => c.path)).toEqual(["torrents/filePrio", "torrents/setForceStart", "torrents/start"]);
+    });
+
+    it("says so when a torrent added stopped to deselect files never shows up", async () => {
+        vi.useFakeTimers();
+        try {
+            const { backend, posts } = qbittorrent({ torrents: [] });
+            const adding = backend.addTorrent({
+                metainfo: "ZDFlZQ==", hash: "d".repeat(40), downloadDir: "", labels: [], paused: false,
+                sequential: false, priority: 0, unwanted: [1],
+            });
+            const failed = expect(adding).rejects.toThrow("did not show up");
+            await vi.runAllTimersAsync();
+            await failed;
+            // it is started all the same, in case it is there after all
+            expect(posts().map((c) => c.path)).toContain("torrents/start");
+            expect(posts().map((c) => c.path)).not.toContain("torrents/filePrio");
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it("adds a torrent to a category", async () => {
         const { backend, posts } = qbittorrent();
         await backend.addTorrent({
@@ -421,6 +481,21 @@ describe("QBittorrentBackend", () => {
             ["torrents/setDownloadLimit", { hashes: HASH, limit: "102400" }],
             ["torrents/setUploadLimit", { hashes: HASH, limit: "0" }],
         ]);
+    });
+
+    it("refuses to turn a torrent's speed limit on without a limit", async () => {
+        const { backend, posts } = qbittorrent();
+        await expect(backend.setTorrents([HASH], { downloadLimited: true, downloadLimit: 0 }))
+            .rejects.toThrow("above 0");
+        expect(posts()).toHaveLength(0);
+    });
+
+    it("looks torrents up in its own list, not by hashes in an address", async () => {
+        const many = Array.from({ length: 300 }, (_, i) => infoTorrent({ hash: i.toString(16).padStart(40, "0") }));
+        const { backend, calls, posts } = qbittorrent({ torrents: many });
+        await backend.setTorrents(many.map((t) => t.hash as string), { sequential: true });
+        expect(calls.some((c) => c.path === "torrents/info")).toBe(false);
+        expect(posts().map((c) => c.path)).toEqual(["torrents/toggleSequentialDownload"]);
     });
 
     it("toggles sequential download only where it differs", async () => {
@@ -462,6 +537,20 @@ describe("QBittorrentBackend", () => {
             { hash: HASH, id: "2", priority: "1" },
             { hash: HASH, id: "0|1", priority: "0" },
             { hash: HASH, id: "0", priority: "6" },
+        ]);
+    });
+
+    it("leaves the torrent's name alone when one of several top level files is renamed", async () => {
+        // added without its folder
+        const { backend, posts } = qbittorrent({ files: [{ name: "01.flac" }, { name: "02.flac" }, { name: "art/cover.jpg" }] });
+        await backend.renamePath(HASH, "01.flac", "intro.flac");
+        await backend.renamePath(HASH, "art", "scans");
+        // the name of the torrent itself is none of them
+        await backend.renamePath(HASH, "Album", "Record");
+        expect(posts().map((c) => [c.path, c.form])).toEqual([
+            ["torrents/renameFile", { hash: HASH, oldPath: "01.flac", newPath: "intro.flac" }],
+            ["torrents/renameFolder", { hash: HASH, oldPath: "art", newPath: "scans" }],
+            ["torrents/rename", { hash: HASH, name: "Record" }],
         ]);
     });
 

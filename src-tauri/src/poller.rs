@@ -101,17 +101,33 @@ impl Poller {
         self.app_handle = Some(app_handle.clone());
     }
 
+    /// The frontend calls this whenever its tabs change. A server whose
+    /// configuration is the same as before is left as it is: its task keeps
+    /// its login and its place in the server's changes, and one that stopped
+    /// because its password was turned down stays stopped. Starting it over
+    /// would try that password again, a few times of which get the address
+    /// banned.
     pub fn set_configs(&mut self, mut configs: Vec<PollerConfig>, toast: bool, sound: bool) {
+        // a task has these from when it was started
+        let same_notifications = self.toast == toast && self.sound == sound;
         self.toast = toast;
         self.sound = sound;
 
         let mut old_configs = std::mem::take(&mut self.configs);
-        old_configs.drain().for_each(|(_, c)| {
-            c.join_handle.abort();
+
+        configs.drain(..).for_each(|c| match old_configs.remove(&c.name) {
+            Some(old) if keeps_running(&old.config, &c, same_notifications) => {
+                self.configs.insert(c.name.clone(), old);
+            }
+            Some(old) => {
+                old.join_handle.abort();
+                self.add_config(c);
+            }
+            None => self.add_config(c),
         });
 
-        configs.drain(..).for_each(|c| {
-            self.add_config(c);
+        old_configs.drain().for_each(|(_, c)| {
+            c.join_handle.abort();
         });
     }
 
@@ -134,6 +150,11 @@ impl Poller {
             );
         }
     }
+}
+
+/// Whether the task polling a server can go on as it is for a new configuration
+fn keeps_running(old: &PollerConfig, new: &PollerConfig, same_notifications: bool) -> bool {
+    same_notifications && old == new
 }
 
 #[derive(Default)]
@@ -266,12 +287,15 @@ mod transmission {
         arguments: Option<Arguments>,
     }
 
-    /// See tr_torrent_activity: 4 is downloading, 5 queued to seed, 6 seeding
-    fn completion_state(status: i64) -> CompletionState {
+    /// See tr_torrent_activity: 4 is downloading, 5 queued to seed, 6 seeding.
+    /// 1 and 2 are waiting to be checked and being checked, which says
+    /// nothing either way: the torrent keeps the state it had.
+    fn completion_state(status: i64) -> Option<CompletionState> {
         match status {
-            4 => CompletionState::Downloading,
-            5 | 6 => CompletionState::Done,
-            _ => CompletionState::Other,
+            1 | 2 => None,
+            4 => Some(CompletionState::Downloading),
+            5 | 6 => Some(CompletionState::Done),
+            _ => Some(CompletionState::Other),
         }
     }
 
@@ -296,7 +320,7 @@ mod transmission {
                 .map(|t| TorrentChange {
                     id: t.hash_string,
                     name: Some(t.name),
-                    state: Some(completion_state(t.status)),
+                    state: completion_state(t.status),
                 })
                 .collect(),
             removed: vec![],
@@ -352,13 +376,16 @@ mod transmission {
                     {"hashString":"aa","name":"one","status":4},
                     {"hashString":"bb","name":"two","status":6},
                     {"hashString":"cc","name":"three","status":5},
-                    {"hashString":"dd","name":"four","status":0}
+                    {"hashString":"dd","name":"four","status":0},
+                    {"hashString":"ee","name":"five","status":2}
                 ]}}"#,
             )
             .unwrap();
             assert!(update.full);
             let torrents = update.changes;
-            assert_eq!(torrents.len(), 4);
+            assert_eq!(torrents.len(), 5);
+            // being checked: whatever it was before
+            assert_eq!(torrents[4].state, None);
             assert_eq!(torrents[0].id, "aa");
             assert_eq!(torrents[0].name.as_deref(), Some("one"));
             assert_eq!(torrents[0].state, Some(CompletionState::Downloading));
@@ -408,12 +435,15 @@ mod qbittorrent {
     /// progress. A list of changes may not say what that is: then nothing is
     /// reported and the torrent keeps the state it had. A download the server
     /// moves when it completes would otherwise never be seen to finish.
+    /// The same goes for one whose data is being checked, which a server can
+    /// be set to do with every download that completes.
     fn completion_state(state: &str, progress: Option<f64>) -> Option<CompletionState> {
         Some(match state {
             "downloading" | "stalledDL" | "forcedDL" | "metaDL" | "forcedMetaDL" | "allocating" => {
                 CompletionState::Downloading
             }
             "uploading" | "stalledUP" | "forcedUP" | "queuedUP" => CompletionState::Done,
+            "checkingDL" | "checkingUP" | "checkingResumeData" => return None,
             "moving" => {
                 if progress? >= 1.0 {
                     CompletionState::Done
@@ -446,8 +476,11 @@ mod qbittorrent {
         Some((update, data.rid))
     }
 
+    /// The address of the web interface. The frontend takes the address of
+    /// the api itself as well, see src/backend/qbittorrent/backend.ts
     fn base_url(connection: &Connection) -> &str {
-        connection.url.trim_end_matches('/')
+        let url = connection.url.trim_end_matches('/');
+        url.strip_suffix("/api/v2").unwrap_or(url)
     }
 
     /// The name=value pair of the session cookie in a login response. The
@@ -639,6 +672,31 @@ mod qbittorrent {
         }
 
         #[test]
+        fn a_check_leaves_the_state_as_it_was() {
+            let (update, _) = parse(
+                br#"{"rid":5,"torrents":{"aa":{"state":"checkingDL","progress":0.2},"bb":{"state":"checkingUP"}}}"#,
+            )
+            .unwrap();
+            assert_eq!(state_of(&update, "aa").state, None);
+            assert_eq!(state_of(&update, "bb").state, None);
+        }
+
+        #[test]
+        fn finds_the_web_interface_whichever_address_was_saved() {
+            let connection = |url: &str| Connection {
+                kind: crate::poller::BackendKind::Qbittorrent,
+                url: url.into(),
+                username: String::new(),
+                password: String::new(),
+                accept_invalid_certs: false,
+            };
+            assert_eq!(base_url(&connection("http://pc:8080")), "http://pc:8080");
+            assert_eq!(base_url(&connection("http://pc:8080/")), "http://pc:8080");
+            assert_eq!(base_url(&connection("http://pc:8080/api/v2/")), "http://pc:8080");
+            assert_eq!(base_url(&connection("https://pc/qbt/api/v2")), "https://pc/qbt");
+        }
+
+        #[test]
         fn parses_a_response_with_nothing_new() {
             let (update, sync_id) = parse(br#"{"rid":6}"#).unwrap();
             assert_eq!(sync_id, 6);
@@ -668,6 +726,22 @@ mod qbittorrent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_is_only_started_over_when_something_about_it_changed() {
+        let config = |password: &str, interval: u64| -> PollerConfig {
+            serde_json::from_str(&format!(
+                r#"{{"name":"pc","interval":{interval},"connection":{{"type":"qbittorrent","url":"http://pc:8080","username":"admin","password":"{password}"}}}}"#
+            ))
+            .unwrap()
+        };
+        // a tab was switched: the same servers again
+        assert!(keeps_running(&config("x", 60), &config("x", 60), true));
+        // the password was corrected, which is when to try it again
+        assert!(!keeps_running(&config("x", 60), &config("y", 60), true));
+        assert!(!keeps_running(&config("x", 60), &config("x", 30), true));
+        assert!(!keeps_running(&config("x", 60), &config("x", 60), false));
+    }
 
     #[test]
     fn connections_without_a_type_are_transmission() {

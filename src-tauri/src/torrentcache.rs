@@ -46,8 +46,10 @@ pub enum CompletionState {
     Other,
 }
 
-/// What is new about one torrent. In a complete list both name and state are
-/// given; in a list of changes either may be missing when it did not change.
+/// What is new about one torrent. In a list of changes the name or the state
+/// may be missing when it did not change. A complete list has every name; a
+/// state may still be missing for a torrent that is in between two, having
+/// its data checked or moved, and then it keeps the one it had.
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 pub struct TorrentChange {
     /// The info hash
@@ -96,10 +98,12 @@ fn apply_update(known: &mut ServerTorrents, update: TorrentUpdate) -> Vec<String
     if update.full {
         let previous = std::mem::take(known);
         for change in update.changes {
-            let (Some(name), Some(state)) = (change.name, change.state) else {
+            let Some(name) = change.name else {
                 continue;
             };
-            if just_finished(previous.get(&change.id).map(|k| k.state), state) {
+            let before = previous.get(&change.id).map(|k| k.state);
+            let state = change.state.or(before).unwrap_or(CompletionState::Other);
+            if just_finished(before, state) {
                 finished.push(name.clone());
             }
             known.insert(change.id, Known { name, state });
@@ -122,7 +126,8 @@ fn apply_update(known: &mut ServerTorrents, update: TorrentUpdate) -> Vec<String
             }
             None => {
                 // a torrent that was just added, it can not have finished yet
-                if let (Some(name), Some(state)) = (change.name, change.state) {
+                if let Some(name) = change.name {
+                    let state = change.state.unwrap_or(CompletionState::Other);
                     known.insert(change.id, Known { name, state });
                 }
             }
@@ -233,6 +238,25 @@ mod tests {
     }
 
     #[test]
+    fn full_list_keeps_the_state_of_a_torrent_that_gives_none() {
+        let checking = |id: &str| TorrentChange {
+            id: id.into(),
+            name: Some(format!("torrent {id}")),
+            state: None,
+        };
+        let mut torrents = known(vec![torrent("a", Downloading)]);
+        // downloaded, now being checked: still the download it was
+        assert!(apply_update(&mut torrents, full(vec![checking("a"), checking("new")])).is_empty());
+        assert_eq!(torrents["a"].state, Downloading);
+        assert_eq!(torrents["new"].state, Other);
+        // and it finishes when the check is over
+        assert_eq!(
+            apply_update(&mut torrents, full(vec![torrent("a", Done), torrent("new", Done)])),
+            vec!["torrent a"]
+        );
+    }
+
+    #[test]
     fn full_list_forgets_torrents_that_are_gone() {
         let mut torrents = known(vec![torrent("a", Downloading), torrent("b", Done)]);
         apply_update(&mut torrents, full(vec![torrent("b", Done)]));
@@ -285,7 +309,7 @@ mod tests {
         assert!(finished.is_empty());
         assert!(torrents.contains_key("new"));
         assert!(!torrents.contains_key("a"));
-        // a change for a torrent that is not known and not fully described is skipped
+        // a change for a torrent that is not known and has no name is skipped
         apply_update(&mut torrents, partial(vec![state_only("ghost", Done)], &[]));
         assert!(!torrents.contains_key("ghost"));
     }

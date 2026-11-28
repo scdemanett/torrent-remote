@@ -66,6 +66,21 @@ describe("completionUpdate", () => {
         expect([...sent.keys()]).toEqual(["a", "d"]);
     });
 
+    it("keeps what a torrent was while its data is checked", () => {
+        // a server set to check completed downloads: downloading, checking, seeding
+        const checking = completionUpdate(first.sent, [
+            torrent("a", "verifying"), torrent("b", "queuedToVerify"), torrent("c", "stopped"),
+        ]);
+        expect(isEmptyUpdate(checking.update)).toBe(true);
+        expect(checking.sent.get("a")?.state).toBe("downloading");
+
+        const checked = completionUpdate(checking.sent, [
+            torrent("a", "seeding"), torrent("b", "seeding"), torrent("c", "stopped"),
+        ]);
+        // which is how the other side sees the download finish
+        expect(checked.update.changes).toEqual([{ id: "a", name: undefined, state: "done" }]);
+    });
+
     it("compares against the previous call, not the first", () => {
         const second = completionUpdate(first.sent, [torrent("a", "seeding")]);
         const third = completionUpdate(second.sent, [torrent("a", "seeding")]);

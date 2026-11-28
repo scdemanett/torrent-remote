@@ -99,6 +99,7 @@ export const NoCapabilities: Capabilities = {
     peerLimitPerTorrent: false,
     honorsSessionLimits: false,
     seedIdleLimit: false,
+    encryptionModes: [],
     moveWithoutData: false,
     portTest: false,
     blocklist: false,

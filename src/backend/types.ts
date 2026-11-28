@@ -296,7 +296,11 @@ export interface AddTorrentResult {
     name: string,
 }
 
-export type Encryption = "required" | "preferred" | "tolerated";
+/**
+ * "tolerated" still takes encrypted connections when the peer insists,
+ * "disabled" takes none. A server has one or the other, see `encryptionModes`.
+ */
+export type Encryption = "required" | "preferred" | "tolerated" | "disabled";
 
 /** The part of the server's state that is polled along with the torrent list */
 export interface SessionState {
@@ -415,6 +419,8 @@ export interface Capabilities {
     peerLimitPerTorrent: boolean,
     honorsSessionLimits: boolean,
     seedIdleLimit: boolean,
+    /** The choices the server has for encrypting peer connections, in the order they are offered */
+    encryptionModes: readonly Encryption[],
     /** "Move" can also just point the torrent at data that is already there */
     moveWithoutData: boolean,
     portTest: boolean,

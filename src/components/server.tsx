@@ -28,6 +28,8 @@ import { NoCapabilities } from "backend/backend";
 import { MemoizedDetails } from "./details";
 import type { TorrentFilter } from "./filters";
 import { DefaultFilter, Filters } from "./filters";
+import type { FilterAction } from "./filtersections";
+import { applyServerFilterAction } from "./filtersections";
 import { Statusbar } from "./statusbar";
 import { TorrentTable, useInitialTorrentRequiredFields } from "./tables/torrenttable";
 import { MemoizedToolbar } from "./toolbar";
@@ -42,16 +44,41 @@ import { Loader, Overlay } from "./ui/loader";
 
 const { TAURI, appWindow, invoke } = await import(/* webpackChunkName: "taurishim" */"taurishim");
 
-function currentFiltersReducer(
-    oldFilters: TorrentFilter[],
-    action: { verb: "set" | "toggle", filter: TorrentFilter },
-) {
-    if (action.verb === "set") return [action.filter];
-    const newFilters = oldFilters.filter((filter) => filter.id !== action.filter.id);
-    if (newFilters.length === oldFilters.length) {
-        newFilters.push(action.filter);
-    }
-    return newFilters;
+/** What a server tab shows until a filter is chosen in it */
+const InitialFilters: TorrentFilter[] = [{ id: "", filter: DefaultFilter }];
+
+/**
+ * The filters chosen in the filter panel. Each server tab has its own: this
+ * component stays mounted when the tab changes, and a directory, tracker or
+ * category picked on one server would leave the list of another empty.
+ */
+function useCurrentFilters(server: string) {
+    const [filters, dispatch] = useReducer(applyServerFilterAction<TorrentFilter>, {});
+    const currentFilters = filters[server] ?? InitialFilters;
+    const setCurrentFilters = useCallback((action: FilterAction<TorrentFilter>) => {
+        dispatch({ ...action, server, initial: InitialFilters });
+    }, [server]);
+    return [currentFilters, setCurrentFilters] as const;
+}
+
+/**
+ * The search box. Each server tab has its own text, like the filters: this
+ * component stays mounted when the tab changes.
+ */
+function useSearch(server: string) {
+    const [texts, setTexts] = useState<Readonly<Record<string, string>>>({});
+    const text = texts[server] ?? "";
+    // bound to the server it was made for: a text that arrives late, after
+    // the tab changed, still goes where it was typed
+    const setText = useCallback((text: string) => {
+        setTexts((texts) => ({ ...texts, [server]: text }));
+    }, [server]);
+
+    const terms = useMemo(
+        () => text.split(" ").map((s) => s.trim().toLowerCase()).filter((s) => s !== ""),
+        [text]);
+
+    return { terms, text, setText };
 }
 
 function useSelected() {
@@ -120,9 +147,13 @@ interface ServerProps {
 export function Server({ hostname, tabsRef, toolbarExtra, toggleTabStrip }: ServerProps) {
     useAppHotkeys();
 
-    const [currentFilters, setCurrentFilters] = useReducer(currentFiltersReducer, [{ id: "", filter: DefaultFilter }]);
+    const config = useContext(ConfigContext);
+    const serverConfig = useContext(ServerConfigContext);
 
-    const [searchTerms, setSearchTerms] = useState<string[]>([]);
+    const [currentFilters, setCurrentFilters] = useCurrentFilters(serverConfig.name);
+
+    const search = useSearch(serverConfig.name);
+    const searchTerms = search.terms;
     const searchFilter = useCallback((t: Torrent) => {
         const name = t.name.toLowerCase();
         const path = t.downloadDir.toLowerCase();
@@ -220,9 +251,6 @@ export function Server({ hostname, tabsRef, toolbarExtra, toggleTabStrip }: Serv
         current: currentTorrent,
     }), [torrents, currentTorrent]);
 
-    const config = useContext(ConfigContext);
-    const serverConfig = useContext(ServerConfigContext);
-
     const [showFiltersPanel, { toggle: toggleFiltersPanel }] = useDisclosure(config.values.interface.showFiltersPanel);
     const [showDetailsPanel, { toggle: toggleDetailsPanel }] = useDisclosure(config.values.interface.showDetailsPanel);
     const [mainSplit, toggleMainSplit] = useToggle<SplitType>([
@@ -252,7 +280,9 @@ export function Server({ hostname, tabsRef, toolbarExtra, toggleTabStrip }: Serv
             </Overlay>}
             <div className={`p-1.5 ${classes.toolbarContainer}`}>
                 <MemoizedToolbar
-                    setSearchTerms={setSearchTerms}
+                    searchKey={serverConfig.name}
+                    searchText={search.text}
+                    setSearchText={search.setText}
                     modals={modals}
                     altSpeedMode={session?.altSpeedEnabled ?? false}
                     extra={toolbarExtra}

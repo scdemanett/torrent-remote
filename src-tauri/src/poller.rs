@@ -28,7 +28,7 @@ use tauri::{
     AppHandle, Manager, State,
 };
 
-use crate::torrentcache::{process_torrents, TorrentSummary};
+use crate::torrentcache::{process_torrents, TorrentUpdate};
 use crate::tray::{self, TrayState};
 
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Default)]
@@ -61,7 +61,11 @@ pub struct PollerConfig {
 
 /// What one request to a server came to
 pub enum PollOutcome {
-    Torrents(Vec<TorrentSummary>),
+    Torrents {
+        update: TorrentUpdate,
+        /// Where the server's stream of changes is now, see `PollerConfigData`
+        sync_id: u64,
+    },
     /// The server wants the request repeated with this token: Transmission's
     /// session id, qBittorrent's login cookie
     Retry(String),
@@ -73,6 +77,10 @@ struct PollerConfigData {
     config: PollerConfig,
     /// The token the server last handed out, see `PollOutcome::Retry`
     token: Option<String>,
+    /// For servers that can report only what changed: the id of the last
+    /// response, sent along to get the changes since. 0 asks for everything,
+    /// which is where every new configuration starts.
+    sync_id: u64,
     join_handle: JoinHandle<()>,
 }
 
@@ -116,6 +124,7 @@ impl Poller {
                 PollerConfigData {
                     config,
                     token: None,
+                    sync_id: 0,
                     join_handle,
                 },
             );
@@ -144,19 +153,22 @@ async fn polling_task(app: AppHandle, name: String, toast: bool, sound: bool) {
         let data = poller.configs.get(&name).unwrap();
         let connection = data.config.connection.clone();
         let token = data.token.clone();
+        let sync_id = data.sync_id;
         drop(poller);
 
         let mut new_token = None;
-        let mut outcome = poll(&app, &connection, token).await;
+        let mut outcome = poll(&app, &connection, token, sync_id).await;
         if let PollOutcome::Retry(token) = outcome {
             // once more with the token the server asked for
-            outcome = poll(&app, &connection, Some(token.clone())).await;
+            outcome = poll(&app, &connection, Some(token.clone()), sync_id).await;
             new_token = Some(token);
         }
 
+        let mut new_sync_id = None;
         let connected = match outcome {
-            PollOutcome::Torrents(torrents) => {
-                process_torrents(&app, torrents, connection.url.as_str(), toast, sound).await;
+            PollOutcome::Torrents { update, sync_id } => {
+                process_torrents(&app, update, connection.url.as_str(), toast, sound).await;
+                new_sync_id = Some(sync_id);
                 true
             }
             _ => false,
@@ -170,11 +182,16 @@ async fn polling_task(app: AppHandle, name: String, toast: bool, sound: bool) {
                 if connected { TrayState::Idle } else { TrayState::Disconnected },
             );
         }
-        if let (true, Some(token)) = (connected, new_token) {
-            // Reaquire lock to keep the token for the next round
+        if connected {
+            // Reaquire lock to keep the token and the position for the next round
             let mut poller = poller_handle.0.lock().await;
             let data = poller.configs.get_mut(&name).unwrap();
-            data.token = Some(token);
+            if let Some(token) = new_token {
+                data.token = Some(token);
+            }
+            if let Some(sync_id) = new_sync_id {
+                data.sync_id = sync_id;
+            }
         };
     }
 }
@@ -184,13 +201,18 @@ fn main_window_hidden(app: &AppHandle) -> bool {
         .is_none_or(|w| !w.is_visible().unwrap_or(false))
 }
 
-async fn poll(app: &AppHandle, connection: &Connection, token: Option<String>) -> PollOutcome {
+async fn poll(
+    app: &AppHandle,
+    connection: &Connection,
+    token: Option<String>,
+    sync_id: u64,
+) -> PollOutcome {
     let clients = app.state::<crate::HttpClients>();
     let client = if connection.accept_invalid_certs { &clients.insecure } else { &clients.default };
 
     match connection.kind {
         BackendKind::Transmission => transmission::poll(client, connection, token).await,
-        BackendKind::Qbittorrent => qbittorrent::poll(client, connection, token).await,
+        BackendKind::Qbittorrent => qbittorrent::poll(client, connection, token, sync_id).await,
     }
 }
 
@@ -203,7 +225,7 @@ mod transmission {
     use serde::Deserialize;
 
     use super::{failed, Connection, PollOutcome};
-    use crate::torrentcache::{CompletionState, TorrentSummary};
+    use crate::torrentcache::{CompletionState, TorrentChange, TorrentUpdate};
 
     const SESSION_HEADER: &str = "X-Transmission-Session-Id";
     const TORRENT_GET_BODY: &str = r#"
@@ -244,7 +266,10 @@ mod transmission {
         }
     }
 
-    pub fn parse(response: &[u8]) -> Option<Vec<TorrentSummary>> {
+    /// The complete list every time: only three fields are asked for, which
+    /// keeps it small, and the daemon's "recently active" shortcut covers the
+    /// last minute only, less than the usual time between two rounds.
+    pub fn parse(response: &[u8]) -> Option<TorrentUpdate> {
         let response = serde_json::from_slice::<ServerResponse>(response)
             .inspect_err(|e| log::warn!("Failed to parse server response {e:?}"))
             .ok()?;
@@ -255,16 +280,18 @@ mod transmission {
             log::warn!("Server returned no arguments!");
             return None;
         };
-        Some(
-            torrents
+        Some(TorrentUpdate {
+            full: true,
+            changes: torrents
                 .into_iter()
-                .map(|t| TorrentSummary {
+                .map(|t| TorrentChange {
                     id: t.hash_string,
-                    name: t.name,
-                    state: completion_state(t.status),
+                    name: Some(t.name),
+                    state: Some(completion_state(t.status)),
                 })
                 .collect(),
-        )
+            removed: vec![],
+        })
     }
 
     pub async fn poll(
@@ -298,7 +325,9 @@ mod transmission {
             return failed("Unexpected status code", response.status());
         }
         match response.bytes().await {
-            Ok(bytes) => parse(&bytes).map_or(PollOutcome::Failed, PollOutcome::Torrents),
+            Ok(bytes) => parse(&bytes).map_or(PollOutcome::Failed, |update| {
+                PollOutcome::Torrents { update, sync_id: 0 }
+            }),
             Err(e) => failed("Failed to read response", e),
         }
     }
@@ -309,7 +338,7 @@ mod transmission {
 
         #[test]
         fn parses_a_torrent_list() {
-            let torrents = parse(
+            let update = parse(
                 br#"{"result":"success","arguments":{"torrents":[
                     {"hashString":"aa","name":"one","status":4},
                     {"hashString":"bb","name":"two","status":6},
@@ -318,13 +347,15 @@ mod transmission {
                 ]}}"#,
             )
             .unwrap();
+            assert!(update.full);
+            let torrents = update.changes;
             assert_eq!(torrents.len(), 4);
             assert_eq!(torrents[0].id, "aa");
-            assert_eq!(torrents[0].name, "one");
-            assert_eq!(torrents[0].state, CompletionState::Downloading);
-            assert_eq!(torrents[1].state, CompletionState::Done);
-            assert_eq!(torrents[2].state, CompletionState::Done);
-            assert_eq!(torrents[3].state, CompletionState::Other);
+            assert_eq!(torrents[0].name.as_deref(), Some("one"));
+            assert_eq!(torrents[0].state, Some(CompletionState::Downloading));
+            assert_eq!(torrents[1].state, Some(CompletionState::Done));
+            assert_eq!(torrents[2].state, Some(CompletionState::Done));
+            assert_eq!(torrents[3].state, Some(CompletionState::Other));
         }
 
         #[test]
@@ -336,16 +367,29 @@ mod transmission {
 }
 
 mod qbittorrent {
+    use std::collections::HashMap;
+
     use serde::Deserialize;
 
     use super::{failed, Connection, PollOutcome};
-    use crate::torrentcache::{CompletionState, TorrentSummary};
+    use crate::torrentcache::{CompletionState, TorrentChange, TorrentUpdate};
 
-    #[derive(Deserialize, Debug)]
+    /// A torrent in sync/maindata: only what changed since the last response
+    #[derive(Deserialize, Debug, Default)]
+    #[serde(default)]
     struct Torrent {
-        hash: String,
-        name: String,
-        state: String,
+        name: Option<String>,
+        state: Option<String>,
+    }
+
+    #[derive(Deserialize, Debug, Default)]
+    #[serde(default)]
+    struct MainData {
+        rid: u64,
+        full_update: bool,
+        /// by info hash
+        torrents: HashMap<String, Torrent>,
+        torrents_removed: Vec<String>,
     }
 
     /// The same split the frontend makes, see src/backend/qbittorrent/mapping.ts
@@ -359,20 +403,25 @@ mod qbittorrent {
         }
     }
 
-    pub fn parse(response: &[u8]) -> Option<Vec<TorrentSummary>> {
-        let torrents = serde_json::from_slice::<Vec<Torrent>>(response)
+    /// Returns the update and the response id to ask for changes from next time
+    pub fn parse(response: &[u8]) -> Option<(TorrentUpdate, u64)> {
+        let data = serde_json::from_slice::<MainData>(response)
             .inspect_err(|e| log::warn!("Failed to parse server response {e:?}"))
             .ok()?;
-        Some(
-            torrents
+        let update = TorrentUpdate {
+            full: data.full_update,
+            changes: data
+                .torrents
                 .into_iter()
-                .map(|t| TorrentSummary {
-                    state: completion_state(&t.state),
-                    id: t.hash,
+                .map(|(hash, t)| TorrentChange {
+                    id: hash,
                     name: t.name,
+                    state: t.state.as_deref().map(completion_state),
                 })
                 .collect(),
-        )
+            removed: data.torrents_removed,
+        };
+        Some((update, data.rid))
     }
 
     fn base_url(connection: &Connection) -> &str {
@@ -429,10 +478,13 @@ mod qbittorrent {
         Some(cookie.unwrap_or_default())
     }
 
+    /// Asks for what changed since `sync_id`; the server answers with the
+    /// complete list for 0 or when it no longer knows that response.
     pub async fn poll(
         client: &reqwest::Client,
         connection: &Connection,
         cookie: Option<String>,
+        sync_id: u64,
     ) -> PollOutcome {
         let Some(cookie) = cookie else {
             return match login(client, connection).await {
@@ -443,7 +495,7 @@ mod qbittorrent {
 
         let base = base_url(connection);
         let mut req = client
-            .get(format!("{base}/api/v2/torrents/info"))
+            .get(format!("{base}/api/v2/sync/maindata?rid={sync_id}"))
             .header(reqwest::header::REFERER, base);
         if !cookie.is_empty() {
             req = req.header(reqwest::header::COOKIE, cookie);
@@ -466,7 +518,9 @@ mod qbittorrent {
             return failed("Unexpected status code", response.status());
         }
         match response.bytes().await {
-            Ok(bytes) => parse(&bytes).map_or(PollOutcome::Failed, PollOutcome::Torrents),
+            Ok(bytes) => parse(&bytes).map_or(PollOutcome::Failed, |(update, sync_id)| {
+                PollOutcome::Torrents { update, sync_id }
+            }),
             Err(e) => failed("Failed to read response", e),
         }
     }
@@ -475,28 +529,59 @@ mod qbittorrent {
     mod tests {
         use super::*;
 
-        #[test]
-        fn parses_a_torrent_list() {
-            let torrents = parse(
-                br#"[
-                    {"hash":"aa","name":"one","state":"downloading","size":1},
-                    {"hash":"bb","name":"two","state":"stalledUP"},
-                    {"hash":"cc","name":"three","state":"stoppedUP"},
-                    {"hash":"dd","name":"four","state":"metaDL"},
-                    {"hash":"ee","name":"five","state":"pausedDL"}
-                ]"#,
-            )
-            .unwrap();
-            assert_eq!(torrents[0].id, "aa");
-            assert_eq!(torrents[0].state, CompletionState::Downloading);
-            assert_eq!(torrents[1].state, CompletionState::Done);
-            assert_eq!(torrents[2].state, CompletionState::Other);
-            assert_eq!(torrents[3].state, CompletionState::Downloading);
-            assert_eq!(torrents[4].state, CompletionState::Other);
+        fn state_of<'a>(update: &'a TorrentUpdate, id: &str) -> &'a TorrentChange {
+            update.changes.iter().find(|c| c.id == id).unwrap()
         }
 
         #[test]
-        fn rejects_what_is_not_a_torrent_list() {
+        fn parses_the_complete_list() {
+            let (update, sync_id) = parse(
+                br#"{"rid":4,"full_update":true,"torrents":{
+                    "aa":{"name":"one","state":"downloading","size":1},
+                    "bb":{"name":"two","state":"stalledUP"},
+                    "cc":{"name":"three","state":"stoppedUP"},
+                    "dd":{"name":"four","state":"metaDL"},
+                    "ee":{"name":"five","state":"pausedDL"}
+                },"server_state":{"free_space_on_disk":1}}"#,
+            )
+            .unwrap();
+            assert_eq!(sync_id, 4);
+            assert!(update.full);
+            assert_eq!(update.changes.len(), 5);
+            assert_eq!(state_of(&update, "aa").name.as_deref(), Some("one"));
+            assert_eq!(state_of(&update, "aa").state, Some(CompletionState::Downloading));
+            assert_eq!(state_of(&update, "bb").state, Some(CompletionState::Done));
+            assert_eq!(state_of(&update, "cc").state, Some(CompletionState::Other));
+            assert_eq!(state_of(&update, "dd").state, Some(CompletionState::Downloading));
+            assert_eq!(state_of(&update, "ee").state, Some(CompletionState::Other));
+        }
+
+        #[test]
+        fn parses_changes_with_only_the_fields_that_changed() {
+            let (update, sync_id) = parse(
+                br#"{"rid":5,"torrents":{
+                    "aa":{"state":"uploading","progress":1},
+                    "bb":{"upspeed":100}
+                },"torrents_removed":["cc"]}"#,
+            )
+            .unwrap();
+            assert_eq!(sync_id, 5);
+            assert!(!update.full);
+            assert_eq!(state_of(&update, "aa").state, Some(CompletionState::Done));
+            assert_eq!(state_of(&update, "aa").name, None);
+            assert_eq!(state_of(&update, "bb").state, None);
+            assert_eq!(update.removed, vec!["cc"]);
+        }
+
+        #[test]
+        fn parses_a_response_with_nothing_new() {
+            let (update, sync_id) = parse(br#"{"rid":6}"#).unwrap();
+            assert_eq!(sync_id, 6);
+            assert!(!update.full && update.changes.is_empty() && update.removed.is_empty());
+        }
+
+        #[test]
+        fn rejects_what_is_not_a_sync_response() {
             assert!(parse(b"Forbidden").is_none());
         }
 

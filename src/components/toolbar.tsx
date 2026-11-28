@@ -25,7 +25,7 @@ import * as Icon from "react-bootstrap-icons";
 import PriorityIcon from "svg/icons/priority.svg";
 import type { Priority, TorrentAction } from "backend/types";
 import { Priorities } from "backend/types";
-import { useTorrentAction, useMutateSession, useMutateTorrent } from "queries";
+import { useTorrentAction, useMutateSession, useMutateTorrent, useSession } from "queries";
 import { notifications } from "notifications";
 import type { ModalCallbacks } from "./modals/servermodals";
 import type { HotkeyHandlers } from "hotkeys";
@@ -67,7 +67,10 @@ export const ToolbarButton = forwardRef<HTMLButtonElement, ToolbarButtonProps>(f
 });
 
 interface ToolbarProps {
-    setSearchTerms: (terms: string[]) => void,
+    /** changes when the search box is to show another text, that of another server tab */
+    searchKey: string,
+    searchText: string,
+    setSearchText: (text: string) => void,
     modals: React.RefObject<ModalCallbacks | null>,
     altSpeedMode: boolean,
     extra?: React.ReactNode,
@@ -181,9 +184,10 @@ function useButtonHandlers(
 function Toolbar(props: ToolbarProps) {
     const config = useContext(ConfigContext);
 
-    const debouncedSetSearchTerms = useMemo(
-        () => debounce(props.setSearchTerms, 500, { trailing: true, leading: false }),
-        [props.setSearchTerms]);
+    const { setSearchText } = props;
+    const debouncedSetSearchText = useMemo(
+        () => debounce(setSearchText, 500, { trailing: true, leading: false }),
+        [setSearchText]);
 
     const [altSpeedMode, setAltSpeedMode] = useState<boolean>();
 
@@ -192,25 +196,35 @@ function Toolbar(props: ToolbarProps) {
     }, [props.altSpeedMode]);
 
     const onSearchInput = useCallback((e: React.FormEvent<HTMLInputElement>) => {
-        debouncedSetSearchTerms(
-            e.currentTarget.value
-                .split(" ")
-                .map((s) => s.trim().toLowerCase())
-                .filter((s) => s !== ""));
-    }, [debouncedSetSearchTerms]);
+        debouncedSetSearchText(e.currentTarget.value);
+    }, [debouncedSetSearchText]);
 
-    const [searchPlaceholder, setSearchPlaceholder] = useState<string>(`search (${modKeyString()} + f)`);
+    const [searchFocused, setSearchFocused] = useState(false);
+    const searchPlaceholder = searchFocused
+        ? "search by name or path:somepath or label:somelabel"
+        : `search (${modKeyString()} + f)`;
 
     const searchRef = useRef<HTMLInputElement>(null);
 
     const onSearchClear = useCallback(() => {
         if (searchRef.current != null) searchRef.current.value = "";
-        props.setSearchTerms([]);
-    }, [props]);
+        debouncedSetSearchText.cancel();
+        setSearchText("");
+    }, [debouncedSetSearchText, setSearchText]);
+
+    // The box keeps what is typed to itself and reports it after a pause, so
+    // it is only given a text when it is to show another one: that of the
+    // server tab switched to.
+    const shownSearchText = useRef(props.searchText);
+    shownSearchText.current = props.searchText;
+    useEffect(() => {
+        if (searchRef.current != null) searchRef.current.value = shownSearchText.current;
+    }, [props.searchKey]);
 
     const handlers = useButtonHandlers(props, altSpeedMode, setAltSpeedMode);
     const { torrentPriority } = useCapabilities();
     const labelNames = useLabelNames();
+    const queueing = useSession(false).data?.queueing ?? true;
 
     const hk = useHotkeysContext();
 
@@ -294,7 +308,7 @@ function Toolbar(props: ToolbarProps) {
                 </ToolbarButton>
             </div>
 
-            <div className={classes.toolbarGroup}>
+            {queueing && <div className={classes.toolbarGroup}>
                 <ToolbarButton
                     title="Move up in queue"
                     onClick={handlers.queueUp}
@@ -307,7 +321,7 @@ function Toolbar(props: ToolbarProps) {
                 >
                     <Icon.ArrowDownCircleFill size="1.5rem" color={Palette.green[8]} />
                 </ToolbarButton>
-            </div>
+            </div>}
 
             <div className={classes.toolbarGroup}>
                 <ToolbarButton
@@ -379,8 +393,8 @@ function Toolbar(props: ToolbarProps) {
                     <Icon.XLg size="1rem" color={Palette.red[6]} />
                 </Button>}
                 onInput={onSearchInput}
-                onFocus={() => setSearchPlaceholder("search by name or path:somepath or label:somelabel")}
-                onBlur={() => setSearchPlaceholder(`search (${modKeyString()} + f)`)}
+                onFocus={() => { setSearchFocused(true); }}
+                onBlur={() => { setSearchFocused(false); }}
                 autoComplete="off"
                 autoCorrect="off"
                 autoCapitalize="off"

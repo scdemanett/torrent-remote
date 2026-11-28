@@ -3,6 +3,7 @@ import type { ServerConfig } from "config";
 import {
     byteRateToHumanReadableStr, bytesToHumanReadableStr, decodeMagnetLink, ensurePathDelimiter,
     fileSystemSafeName, mergeTrackerLists, pathMapFromServer, pathMapToServer, secondsToHumanReadableStr,
+    torrentContentPath,
 } from "trutil";
 
 describe("formatting", () => {
@@ -39,6 +40,17 @@ describe("paths", () => {
         expect(ensurePathDelimiter("C:\\a")).toBe("C:\\a\\");
         expect(ensurePathDelimiter("/a/")).toBe("/a/");
         expect(ensurePathDelimiter("")).toBe("");
+    });
+
+    it("finds a torrent's content where the server says it is", () => {
+        expect(torrentContentPath({
+            contentPath: "D:/Downloads/Renamed Album", downloadDir: "D:/Downloads", name: "Album",
+        })).toBe("D:/Downloads/Renamed Album");
+    });
+
+    it("falls back to the torrent's name in its download folder", () => {
+        expect(torrentContentPath({ contentPath: "", downloadDir: "/data", name: "a:b" })).toBe("/data/a_b");
+        expect(torrentContentPath({ contentPath: "", downloadDir: "", name: "x" })).toBe("");
     });
 
     it("replaces characters that are unsafe in file names", () => {

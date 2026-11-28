@@ -39,6 +39,37 @@ import {
 
 const SESSION_HEADER = "X-Transmission-Session-Id";
 
+/**
+ * The daemon can list only the torrents that changed lately, which it takes
+ * to be the last 60 seconds. That is asked for only while the previous list
+ * is fresher than this, to be well inside that minute. ms
+ */
+const RecentWindow = 30_000;
+
+/**
+ * Not everything shown counts as a change to the daemon (tracker results and
+ * time spent seeding do not), so the complete list is fetched this often
+ * regardless. ms
+ */
+const CompleteListInterval = 60_000;
+
+/** Calls that change nothing on the daemon, after any other the complete list is fetched again */
+const readOnlyMethods = new Set([
+    "torrent-get", "session-get", "session-stats", "group-get", "port-test", "free-space",
+]);
+
+/** The torrent list as of the last call, for one set of fields */
+interface TorrentList {
+    /** the fields it was fetched with */
+    key: string,
+    /** by the daemon's own id, which is how it reports removed torrents */
+    byId: Map<number, Torrent>,
+    /** when it was last brought up to date */
+    updated: number,
+    /** when it was last fetched completely */
+    complete: number,
+}
+
 export class TransmissionBackend implements Backend {
     readonly kind = "transmission";
     readonly hostname: string;
@@ -49,8 +80,12 @@ export class TransmissionBackend implements Backend {
     private readonly send: HttpSend;
     /** session-get results merged over time, in Transmission's own names */
     private session: Raw = {};
+    private list?: TorrentList;
+    private readonly now: () => number;
 
-    constructor(connection: ServerConnection, send?: HttpSend) {
+    /** @param now the clock, tests bring their own */
+    constructor(connection: ServerConnection, send?: HttpSend, now: () => number = Date.now) {
+        this.now = now;
         // The web build is served by the daemon, next to its rpc endpoint
         this.url = connection.url === "" ? "../rpc" : connection.url;
         this.headers = {
@@ -69,6 +104,18 @@ export class TransmissionBackend implements Backend {
     }
 
     private async rpc(method: string, args?: Raw): Promise<Raw> {
+        const changes = !readOnlyMethods.has(method);
+        // whatever this changes, do not rely on the daemon listing it as recent
+        if (changes) this.list = undefined;
+        try {
+            return await this.request(method, args);
+        } finally {
+            // again, a list fetched while the call was under way may predate its effect
+            if (changes) this.list = undefined;
+        }
+    }
+
+    private async request(method: string, args?: Raw): Promise<Raw> {
         const body = JSON.stringify({ method, arguments: args });
         let response = await this.post(body);
 
@@ -131,11 +178,43 @@ export class TransmissionBackend implements Backend {
     }
 
     async getTorrents(fields: readonly TorrentField[]): Promise<Torrent[]> {
-        const response = await this.rpc("torrent-get", { fields: rawFieldsFor(fields) });
-        if (!Array.isArray(response.torrents)) {
-            throw new ApiError("torrent-get response is not torrents");
+        const rawFields = rawFieldsFor(fields);
+        const key = rawFields.join(",");
+
+        for (;;) {
+            const list = this.list;
+            const now = this.now();
+            // only the torrents that changed lately, when the list we have is recent enough to add them to
+            const recent = list !== undefined
+                && list.key === key
+                && now - list.updated < RecentWindow
+                && now - list.complete < CompleteListInterval;
+
+            const response = await this.rpc("torrent-get", {
+                fields: rawFields,
+                ids: recent ? "recently-active" : undefined,
+            });
+            if (!Array.isArray(response.torrents)) {
+                throw new ApiError("torrent-get response is not torrents");
+            }
+            const torrents = response.torrents as Raw[];
+
+            if (!recent) {
+                const fetched = this.now();
+                const byId = new Map(torrents.map((t) => [t.id as number, torrentFromRaw(t)]));
+                this.list = { key, byId, updated: fetched, complete: fetched };
+                return Array.from(byId.values());
+            }
+
+            // The list was dropped or replaced while we waited, so these
+            // changes have nothing to be added to: ask again.
+            if (this.list !== list) continue;
+
+            for (const t of torrents) list.byId.set(t.id as number, torrentFromRaw(t));
+            for (const id of (response.removed ?? []) as number[]) list.byId.delete(id);
+            list.updated = this.now();
+            return Array.from(list.byId.values());
         }
-        return (response.torrents as Raw[]).map(torrentFromRaw);
     }
 
     private async getRawTorrent(id: TorrentId, fields: readonly string[]): Promise<Raw> {

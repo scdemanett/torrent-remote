@@ -20,9 +20,11 @@
 import { QueryClient, useMutation, useQuery } from "@tanstack/react-query";
 import type { CachedFileTree } from "cachedfiletree";
 import { ConfigContext, ServerConfigContext } from "config";
-import { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { Backend } from "backend/backend";
 import { useBackend } from "backend/context";
+import type { SentTorrents } from "backend/completion";
+import { completionUpdate, isEmptyUpdate } from "backend/completion";
 import { ipsBatcher, withCountries } from "backend/geoip";
 import { ignoredTrackerPrefixesRe, trackerDisplayName } from "backend/trackers";
 import type {
@@ -62,13 +64,6 @@ function useIgnoredTrackerPrefixesRe() {
 
 function withTrackerName<T extends Torrent>(torrent: T, ignoredPrefixesRe: RegExp): T {
     return { ...torrent, mainTracker: trackerDisplayName(torrent.mainTracker, ignoredPrefixesRe) };
-}
-
-/** What the Rust side needs to notice a finished download, see torrentcache.rs */
-function completionState(torrent: Torrent) {
-    if (torrent.status === "downloading") return "downloading";
-    if (torrent.status === "seeding" || torrent.status === "queuedToSeed") return "done";
-    return "other";
 }
 
 export function useTorrentList(enabled: boolean, fields: readonly TorrentField[]) {
@@ -113,6 +108,11 @@ export function useTorrentList(enabled: boolean, fields: readonly TorrentField[]
     const prefixesRe = useIgnoredTrackerPrefixesRe();
     const serverUrl = serverConfig.connection.url;
 
+    // What the Rust side was last told about this server's torrents. Starts
+    // over with a complete list whenever this hook begins to feed a server,
+    // the background poller may have done so in the meantime.
+    const sentTo = useRef<{ server: string, torrents: SentTorrents }>(undefined);
+
     return useQuery({
         queryKey: TorrentKeys.listAll(serverConfig.name, fields),
         refetchInterval,
@@ -123,12 +123,17 @@ export function useTorrentList(enabled: boolean, fields: readonly TorrentField[]
             const torrents = await backend.getTorrents(fields);
             if (TAURI) {
                 // finished-download detection lives on the Rust side
-                void invoke("process_torrents", {
-                    url: serverUrl,
-                    torrents: torrents.map((t) => ({ id: t.id, name: t.name, state: completionState(t) })),
-                    toast: config.values.app.toastNotifications,
-                    sound: config.values.app.toastNotificationSound,
-                });
+                const { update, sent } = completionUpdate(
+                    sentTo.current?.server === serverUrl ? sentTo.current.torrents : undefined, torrents);
+                sentTo.current = { server: serverUrl, torrents: sent };
+                if (!isEmptyUpdate(update)) {
+                    void invoke("process_torrents", {
+                        url: serverUrl,
+                        update,
+                        toast: config.values.app.toastNotifications,
+                        sound: config.values.app.toastNotificationSound,
+                    });
+                }
             }
             return torrents.map((t) => withTrackerName(t, prefixesRe));
         }, [backend, fields, prefixesRe, serverUrl, config]),
@@ -229,6 +234,9 @@ export interface TorrentPathMutationVariables {
     name: string,
 }
 
+/** How long a server is given to finish renaming before the torrent is fetched again, ms */
+const RenameSettleTime = 1500;
+
 export function useMutateTorrentPath() {
     const serverConfig = useContext(ServerConfigContext);
     const currentBackend = useBackend();
@@ -243,6 +251,12 @@ export function useMutateTorrentPath() {
             } else {
                 updateCachedTorrentFields(serverConfig.name, [torrentId], { name });
                 void queryClient.invalidateQueries({ queryKey: TorrentKeys.all(serverConfig.name) });
+                // A server may rename the files in the background and report the
+                // old location until it is done; look again instead of waiting
+                // for the next regular update.
+                setTimeout(() => {
+                    void queryClient.invalidateQueries({ queryKey: TorrentKeys.all(serverConfig.name) });
+                }, RenameSettleTime);
             }
         },
     });

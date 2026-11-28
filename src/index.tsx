@@ -47,6 +47,9 @@ async function onCloseRequested(app: Root, config: Config) {
 }
 
 async function onFocusChange(focused: boolean, config: Config) {
+    // Settings are written when the app closes, which a crash or a killed
+    // process never gets to. Leaving the window is a good moment in between.
+    if (!focused) config.save().catch(console.error);
     if (!focused && config.values.app.onMinimize === "hide") {
         if (await appWindow.isMinimized()) {
             void appWindow.emit("window-hidden");

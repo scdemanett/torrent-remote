@@ -106,6 +106,12 @@ export interface Torrent {
     errorText: string,
     /** Always with forward slashes */
     downloadDir: string,
+    /**
+     * Where the torrent's content is on the server: the folder of a multi file
+     * torrent, the file itself otherwise. "" when the server does not say,
+     * the content is then in downloadDir under the torrent's name.
+     */
+    contentPath: string,
     labels: string[],
     /** The one category the torrent is in, "" if none or the server has no categories */
     category: string,
@@ -309,6 +315,8 @@ export interface SessionState {
     freeSpace: number,
     /** Default seed ratio limit, used to scale ratio progress bars */
     seedRatioLimit: number,
+    /** false when the server does not queue torrents, so there are no positions to show or change */
+    queueing: boolean,
 }
 
 /** Server settings. Which of them a backend supports is in its capabilities. */
@@ -355,7 +363,8 @@ export interface SessionSettings extends SessionState {
     queueStalledMinutes: number,
 }
 
-export type SessionChanges = Partial<Omit<SessionSettings, "version" | "unsupported" | "freeSpace" | "blocklistSize">>;
+export type SessionChanges =
+    Partial<Omit<SessionSettings, "version" | "unsupported" | "freeSpace" | "blocklistSize" | "queueing">>;
 
 export interface SessionStatEntry {
     uploadedBytes: number,

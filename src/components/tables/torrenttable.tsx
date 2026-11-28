@@ -23,7 +23,7 @@ import type { Priority, Torrent, TorrentAction, TorrentField, TorrentId, Torrent
 import { PriorityColors, PriorityStrings, StatusStrings } from "backend/types";
 import { useCapabilities, useLabelNames, useServerTorrentData, useServerSelectedTorrents } from "backend/context";
 import type { ColumnDef, ColumnVisibilityState } from "@tanstack/react-table";
-import { bytesToHumanReadableStr, fileSystemSafeName, modKeyString, pathMapFromServer, secondsToHumanReadableStr, timestampToDateString, torrentProgressbarStyle } from "trutil";
+import { bytesToHumanReadableStr, fileSystemSafeName, modKeyString, pathMapFromServer, secondsToHumanReadableStr, timestampToDateString, torrentContentPath, torrentProgressbarStyle } from "trutil";
 import { ProgressBar } from "../progressbar";
 import type { AccessorFn, CellContext } from "@tanstack/table-core";
 import type { TableSelectReducer, TrguiTableFeatures } from "./common";
@@ -391,7 +391,7 @@ const Columns = AllFields.map((f): ColumnDef<TrguiTableFeatures, Torrent> => {
 });
 
 const MinimumFields: readonly TorrentField[] = [
-    "id", "name", "status", "hasMetadata", "downloadDir", "labels", "hasError", "errorText",
+    "id", "name", "status", "hasMetadata", "downloadDir", "contentPath", "labels", "hasError", "errorText",
     "mainTracker", "magnetLink", "rateDownload", "rateUpload", "sizeWhenDone", "haveValid",
 ];
 
@@ -442,10 +442,12 @@ export function TorrentTable(props: {
     // columns follow what the server has and what it calls things
     const { categories } = useCapabilities();
     const labelNames = useLabelNames();
+    const queueing = useSession(false).data?.queueing ?? true;
     const columns = useMemo(() => Columns
         .filter((c) => categories || c.id !== "category")
+        .filter((c) => queueing || c.id !== "queuePosition")
         .map((c) => c.id === "labels" ? { ...c, header: labelNames.Many } : c),
-    [categories, labelNames]);
+    [categories, queueing, labelNames]);
 
     const { onColumnVisibilityChange } = props;
     const onVisibilityChange = useCallback(
@@ -455,13 +457,9 @@ export function TorrentTable(props: {
 
     const onRowDoubleClick = useCallback((torrent: Torrent, reveal: boolean = false) => {
         if (TAURI) {
-            if (torrent.downloadDir === "") return;
-            let path = torrent.downloadDir;
-            if (!path.endsWith("/") && !path.endsWith("\\")) {
-                path = path + "/";
-            }
-            path = path + fileSystemSafeName(torrent.name);
-            path = pathMapFromServer(path, serverConfig);
+            const serverPath = torrentContentPath(torrent);
+            if (serverPath === "") return;
+            const path = pathMapFromServer(serverPath, serverConfig);
             invoke("shell_open", { path, reveal }).catch(() => {
                 notifications.show({
                     title: "Error opening path",
@@ -523,6 +521,7 @@ function TorrentContextMenu(props: {
     const serverSelected = useServerSelectedTorrents();
     const capabilities = useCapabilities();
     const labelNames = useLabelNames();
+    const queueing = useSession(false).data?.queueing ?? true;
 
     const { onRowDoubleClick } = props;
     const onOpen = useCallback((reveal: boolean) => {
@@ -645,7 +644,7 @@ function TorrentContextMenu(props: {
                     {" "}
                     {serverSelected.size > 1 ? "links" : "link"}
                 </MenuItem>
-                <MenuSub>
+                {queueing && <MenuSub>
                     <MenuSubTrigger
                         leftSection={<Icon.ThreeDots size="1.1rem" />}
                         disabled={serverSelected.size === 0}
@@ -679,7 +678,7 @@ function TorrentContextMenu(props: {
                             Move to bottom
                         </MenuItem>
                     </MenuSubContent>
-                </MenuSub>
+                </MenuSub>}
 
                 <MenuItem
                     onClick={() => props.modals.current?.move()}

@@ -30,6 +30,16 @@ function parse(request: HttpRequest): Call {
     };
 }
 
+/** The full list as sync/maindata sends it: keyed by hash, the hash not repeated inside */
+function maindata(torrents: Array<Record<string, unknown>>, rid = 7) {
+    return {
+        rid,
+        full_update: true,
+        server_state: serverState(),
+        torrents: Object.fromEntries(torrents.map(({ hash, ...rest }) => [hash, rest])),
+    };
+}
+
 interface ServerOptions {
     apiVersion?: string,
     torrents?: Array<Record<string, unknown>>,
@@ -51,7 +61,7 @@ function qbittorrent(options: ServerOptions = {}) {
             case "app/version": return { body: "v5.0.2" };
             case "app/webapiVersion": return { body: options.apiVersion ?? "2.11.2" };
             case "app/preferences": return { body: options.preferences ?? preferences() };
-            case "sync/maindata": return { body: { rid: 7, full_update: true, server_state: serverState() } };
+            case "sync/maindata": return { body: maindata(torrents) };
             case "torrents/info": return { body: torrents };
             case "torrents/properties": return { body: properties() };
             case "torrents/trackers": return { body: trackers() };
@@ -74,7 +84,7 @@ describe("QBittorrentBackend", () => {
     it("calls the api under the web interface's address, as coming from it", async () => {
         const { backend, requests } = qbittorrent();
         await backend.getTorrents();
-        expect(requests[0].url).toBe("http://pc.example:9090/api/v2/torrents/info");
+        expect(requests[0].url).toBe("http://pc.example:9090/api/v2/sync/maindata?rid=0");
         expect(requests[0].headers).toEqual({
             Origin: "http://pc.example:9090",
             Referer: "http://pc.example:9090/",
@@ -89,14 +99,14 @@ describe("QBittorrentBackend", () => {
                 loggedIn = call.form.username === "admin" && call.form.password === "secret";
                 return { body: "Ok." };
             }
-            return loggedIn ? { body: [infoTorrent()] } : { status: 403, body: "Forbidden" };
+            return loggedIn ? { body: maindata([infoTorrent()]) } : { status: 403, body: "Forbidden" };
         });
         const backend = new QBittorrentBackend(connection, server.send);
 
         const torrents = await backend.getTorrents();
 
         expect(torrents).toHaveLength(1);
-        expect(server.requests.map((r) => parse(r).path)).toEqual(["torrents/info", "auth/login", "torrents/info"]);
+        expect(server.requests.map((r) => parse(r).path)).toEqual(["sync/maindata", "auth/login", "sync/maindata"]);
     });
 
     it("explains a refused login", async () => {
@@ -125,6 +135,97 @@ describe("QBittorrentBackend", () => {
         const later = calls.slice(before);
         expect(later.map((c) => c.path)).toEqual(["sync/maindata"]);
         expect(later[0].query.rid).toBe("7");
+    });
+
+    describe("the torrent list", () => {
+        /** A server that answers each sync call with the next of the given responses */
+        function syncing(...responses: Array<Record<string, unknown>>) {
+            let round = 0;
+            return qbittorrent({
+                answers: { "sync/maindata": () => ({ body: responses[Math.min(round++, responses.length - 1)] }) },
+            });
+        }
+
+        const first = maindata([
+            infoTorrent({ hash: "aa", name: "one", state: "downloading", progress: 0.5 }),
+            infoTorrent({ hash: "bb", name: "two", state: "stalledUP", progress: 1 }),
+        ], 1);
+
+        it("is fetched in full once, then kept up to date from the changes", async () => {
+            const { backend, calls } = syncing(first, {
+                rid: 2,
+                torrents: { aa: { state: "stalledUP", progress: 1, dlspeed: 0 } },
+            });
+
+            const before = await backend.getTorrents();
+            expect(before.map((t) => [t.id, t.status])).toEqual([["aa", "downloading"], ["bb", "seeding"]]);
+
+            const after = await backend.getTorrents();
+            expect(after.map((t) => [t.id, t.name, t.status, t.percentDone]))
+                .toEqual([["aa", "one", "seeding", 1], ["bb", "two", "seeding", 1]]);
+
+            expect(calls.map((c) => [c.path, c.query.rid])).toEqual([["sync/maindata", "0"], ["sync/maindata", "1"]]);
+        });
+
+        it("keeps the same object for a torrent that did not change", async () => {
+            const { backend } = syncing(first, { rid: 2, torrents: { aa: { upspeed: 5 } } });
+            const before = await backend.getTorrents();
+            const after = await backend.getTorrents();
+            expect(after[1]).toBe(before[1]);
+            expect(after[0]).not.toBe(before[0]);
+            expect(after[0].rateUpload).toBe(5);
+        });
+
+        it("adds new torrents and drops removed ones", async () => {
+            const { backend } = syncing(first, {
+                rid: 2,
+                torrents: { cc: { ...infoTorrent({ name: "three" }), hash: undefined } },
+                torrents_removed: ["aa"],
+            });
+            await backend.getTorrents();
+            expect((await backend.getTorrents()).map((t) => [t.id, t.name])).toEqual([["bb", "two"], ["cc", "three"]]);
+        });
+
+        it("starts over when the server sends everything again", async () => {
+            const { backend } = syncing(first, maindata([infoTorrent({ hash: "dd", name: "four" })], 9));
+            await backend.getTorrents();
+            expect((await backend.getTorrents()).map((t) => t.id)).toEqual(["dd"]);
+        });
+
+        it("shares one sequence of changes with the session", async () => {
+            const { backend, calls } = syncing(
+                first,
+                { rid: 2, torrents: { aa: { state: "stoppedDL" } }, server_state: { use_alt_speed_limits: true } },
+                { rid: 3 },
+            );
+            await backend.getTorrents();
+            // the session poll receives the torrent change, the list must not lose it
+            const state = await backend.getSession();
+            expect(state.altSpeedEnabled).toBe(true);
+            expect((await backend.getTorrents())[0].status).toBe("stopped");
+            expect(calls.filter((c) => c.path === "sync/maindata").map((c) => c.query.rid)).toEqual(["0", "1", "2"]);
+        });
+
+        it("applies overlapping updates one after the other", async () => {
+            const { backend, calls } = syncing(first, { rid: 2 }, { rid: 3 });
+            await Promise.all([backend.getTorrents(), backend.getTorrents(), backend.getTorrents()]);
+            expect(calls.map((c) => c.query.rid)).toEqual(["0", "1", "2"]);
+        });
+
+        it("asks again from where it was after a failed update", async () => {
+            let fail = false;
+            const { backend, calls } = qbittorrent({
+                answers: {
+                    "sync/maindata": () => fail ? { status: 500 } : { body: first },
+                },
+            });
+            await backend.getTorrents();
+            fail = true;
+            await expect(backend.getTorrents()).rejects.toThrow("Server returned error: 500");
+            fail = false;
+            expect(await backend.getTorrents()).toHaveLength(2);
+            expect(calls.map((c) => c.query.rid)).toEqual(["0", "1", "1"]);
+        });
     });
 
     it("merges partial server state into what it knows", async () => {

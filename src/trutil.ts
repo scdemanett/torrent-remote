@@ -81,6 +81,13 @@ export function timestampToDateString(value: number, config: Config): string {
     }
 }
 
+/** Where a torrent's content is on the server, "" if that is not known */
+export function torrentContentPath(torrent: Pick<Torrent, "contentPath" | "downloadDir" | "name">): string {
+    if (torrent.contentPath !== "") return torrent.contentPath;
+    if (torrent.downloadDir === "") return "";
+    return ensurePathDelimiter(torrent.downloadDir) + fileSystemSafeName(torrent.name);
+}
+
 export function ensurePathDelimiter(path: string): string {
     if (path.length === 0) return "";
     let delimiter = "/";

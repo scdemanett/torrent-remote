@@ -426,12 +426,19 @@ export class Config {
         return this;
     }
 
+    private writing: Promise<void> = Promise.resolve();
+
     async save() {
-        const values = { ...this.values };
-        values.servers = values.servers.map(
-            (s) => ({ ...s, connection: { ...s.connection, password: obfuscate(s.connection.password) } }));
-        const configText = JSON.stringify(values, null, "    ");
-        await writeConfigText(configText);
+        // One write at a time: saves come from several places and two writes
+        // of the same file at once could leave it garbled.
+        this.writing = this.writing.catch(() => { }).then(async () => {
+            const values = { ...this.values };
+            values.servers = values.servers.map(
+                (s) => ({ ...s, connection: { ...s.connection, password: obfuscate(s.connection.password) } }));
+            const configText = JSON.stringify(values, null, "    ");
+            await writeConfigText(configText);
+        });
+        await this.writing;
     }
 
     getTheme() {

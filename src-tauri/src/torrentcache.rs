@@ -18,7 +18,13 @@
 //! Remembers the last known state of every torrent of every server and shows
 //! a notification when a download finishes. Knows nothing about any particular
 //! torrent daemon: the frontend and the background poller both hand it the
-//! same short summaries.
+//! same short updates.
+//!
+//! An update is either the complete list of a server's torrents or only what
+//! changed since the previous one, so a server with thousands of torrents
+//! does not have to be described again every few seconds. Whoever starts
+//! feeding a server (the window after a tab switch, the poller after its
+//! configuration changed) begins with a complete list.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -40,41 +46,98 @@ pub enum CompletionState {
     Other,
 }
 
+/// What is new about one torrent. In a complete list both name and state are
+/// given; in a list of changes either may be missing when it did not change.
 #[derive(Deserialize, Debug, Clone, PartialEq)]
-pub struct TorrentSummary {
+pub struct TorrentChange {
     /// The info hash
     pub id: String,
-    pub name: String,
-    pub state: CompletionState,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub state: Option<CompletionState>,
 }
+
+#[derive(Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct TorrentUpdate {
+    /// `changes` is the complete list, torrents not in it are gone
+    pub full: bool,
+    pub changes: Vec<TorrentChange>,
+    /// Torrents that were removed, only used when not `full`
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Known {
+    name: String,
+    state: CompletionState,
+}
+
+type ServerTorrents = HashMap<String, Known>;
 
 #[derive(Default)]
 pub struct TorrentCache {
-    server_data: HashMap<String, HashMap<String, CompletionState>>,
+    server_data: HashMap<String, ServerTorrents>,
 }
 
 #[derive(Default)]
 pub struct TorrentCacheHandle(Arc<Mutex<TorrentCache>>);
 
-/// Names of the torrents that were downloading the last time and are done now
-fn finished_downloads<'a>(
-    previous: &HashMap<String, CompletionState>,
-    torrents: &'a [TorrentSummary],
-) -> Vec<&'a str> {
-    torrents
-        .iter()
-        .filter(|t| {
-            t.state == CompletionState::Done
-                && previous.get(&t.id) == Some(&CompletionState::Downloading)
-        })
-        .map(|t| t.name.as_str())
-        .collect()
+fn just_finished(before: Option<CompletionState>, now: CompletionState) -> bool {
+    before == Some(CompletionState::Downloading) && now == CompletionState::Done
 }
 
-/// Takes the complete list of a server's torrents, `server` being its url.
+/// Brings `known` up to date and returns the names of the torrents that were
+/// downloading before and are done now.
+fn apply_update(known: &mut ServerTorrents, update: TorrentUpdate) -> Vec<String> {
+    let mut finished = Vec::new();
+
+    if update.full {
+        let previous = std::mem::take(known);
+        for change in update.changes {
+            let (Some(name), Some(state)) = (change.name, change.state) else {
+                continue;
+            };
+            if just_finished(previous.get(&change.id).map(|k| k.state), state) {
+                finished.push(name.clone());
+            }
+            known.insert(change.id, Known { name, state });
+        }
+        return finished;
+    }
+
+    for change in update.changes {
+        match known.get_mut(&change.id) {
+            Some(torrent) => {
+                if let Some(name) = change.name {
+                    torrent.name = name;
+                }
+                if let Some(state) = change.state {
+                    if just_finished(Some(torrent.state), state) {
+                        finished.push(torrent.name.clone());
+                    }
+                    torrent.state = state;
+                }
+            }
+            None => {
+                // a torrent that was just added, it can not have finished yet
+                if let (Some(name), Some(state)) = (change.name, change.state) {
+                    known.insert(change.id, Known { name, state });
+                }
+            }
+        }
+    }
+    for id in update.removed {
+        known.remove(&id);
+    }
+    finished
+}
+
+/// `server` is the url of the server the update is about.
 pub async fn process_torrents(
     app: &AppHandle,
-    torrents: Vec<TorrentSummary>,
+    update: TorrentUpdate,
     server: &str,
     toast: bool,
     sound: bool,
@@ -82,91 +145,166 @@ pub async fn process_torrents(
     let cache_handle: State<TorrentCacheHandle> = app.state();
     let mut cache = cache_handle.0.lock().await;
 
-    if let Some(previous) = cache.server_data.get(server) {
-        let finished = finished_downloads(previous, &torrents);
-        if toast {
-            for name in &finished {
-                show_download_complete(app, name);
-            }
-        }
-        if sound && !finished.is_empty() {
-            async_runtime::spawn_blocking(play_ping);
+    // Nothing is known about a server before its first update, so nothing
+    // can be reported as finished by it either.
+    let finished = apply_update(cache.server_data.entry(server.into()).or_default(), update);
+
+    if toast {
+        for name in &finished {
+            show_download_complete(app, name);
         }
     }
-
-    cache.server_data.insert(
-        server.into(),
-        torrents.into_iter().map(|t| (t.id, t.state)).collect(),
-    );
+    if sound && !finished.is_empty() {
+        async_runtime::spawn_blocking(play_ping);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use CompletionState::{Done, Downloading, Other};
 
-    fn summary(id: &str, state: CompletionState) -> TorrentSummary {
-        TorrentSummary {
+    fn torrent(id: &str, state: CompletionState) -> TorrentChange {
+        TorrentChange {
             id: id.into(),
-            name: format!("torrent {id}"),
-            state,
+            name: Some(format!("torrent {id}")),
+            state: Some(state),
         }
     }
 
-    fn previous(entries: &[(&str, CompletionState)]) -> HashMap<String, CompletionState> {
-        entries.iter().map(|(id, s)| (id.to_string(), *s)).collect()
+    fn full(changes: Vec<TorrentChange>) -> TorrentUpdate {
+        TorrentUpdate {
+            full: true,
+            changes,
+            removed: vec![],
+        }
+    }
+
+    fn partial(changes: Vec<TorrentChange>, removed: &[&str]) -> TorrentUpdate {
+        TorrentUpdate {
+            full: false,
+            changes,
+            removed: removed.iter().map(|id| id.to_string()).collect(),
+        }
+    }
+
+    fn state_only(id: &str, state: CompletionState) -> TorrentChange {
+        TorrentChange {
+            id: id.into(),
+            name: None,
+            state: Some(state),
+        }
+    }
+
+    fn known(entries: Vec<TorrentChange>) -> ServerTorrents {
+        let mut torrents = ServerTorrents::new();
+        apply_update(&mut torrents, full(entries));
+        torrents
     }
 
     #[test]
-    fn reports_a_download_that_finished() {
-        let before = previous(&[("a", CompletionState::Downloading)]);
-        let now = [summary("a", CompletionState::Done)];
-        assert_eq!(finished_downloads(&before, &now), vec!["torrent a"]);
+    fn first_list_reports_nothing() {
+        let mut torrents = ServerTorrents::new();
+        let finished = apply_update(&mut torrents, full(vec![torrent("a", Done), torrent("b", Downloading)]));
+        assert!(finished.is_empty());
+        assert_eq!(torrents.len(), 2);
     }
 
     #[test]
-    fn ignores_torrents_that_were_not_downloading() {
-        let before = previous(&[
-            ("stopped", CompletionState::Other),
-            ("seeding", CompletionState::Done),
-        ]);
-        let now = [
-            summary("stopped", CompletionState::Done),
-            summary("seeding", CompletionState::Done),
-            // added already complete since the last poll
-            summary("new", CompletionState::Done),
-        ];
-        assert!(finished_downloads(&before, &now).is_empty());
+    fn full_list_reports_a_download_that_finished() {
+        let mut torrents = known(vec![torrent("a", Downloading), torrent("b", Downloading)]);
+        let finished = apply_update(&mut torrents, full(vec![torrent("a", Done), torrent("b", Downloading)]));
+        assert_eq!(finished, vec!["torrent a"]);
     }
 
     #[test]
-    fn ignores_downloads_that_stopped_or_are_still_running() {
-        let before = previous(&[
-            ("paused", CompletionState::Downloading),
-            ("running", CompletionState::Downloading),
-        ]);
-        let now = [
-            summary("paused", CompletionState::Other),
-            summary("running", CompletionState::Downloading),
-        ];
-        assert!(finished_downloads(&before, &now).is_empty());
+    fn full_list_ignores_torrents_that_were_not_downloading() {
+        let mut torrents = known(vec![torrent("stopped", Other), torrent("seeding", Done)]);
+        let finished = apply_update(
+            &mut torrents,
+            full(vec![
+                torrent("stopped", Done),
+                torrent("seeding", Done),
+                // added already complete since the last update
+                torrent("new", Done),
+            ]),
+        );
+        assert!(finished.is_empty());
+    }
+
+    #[test]
+    fn full_list_forgets_torrents_that_are_gone() {
+        let mut torrents = known(vec![torrent("a", Downloading), torrent("b", Done)]);
+        apply_update(&mut torrents, full(vec![torrent("b", Done)]));
+        assert!(!torrents.contains_key("a"));
+        assert_eq!(torrents.len(), 1);
+    }
+
+    #[test]
+    fn change_reports_a_finished_download_by_its_known_name() {
+        let mut torrents = known(vec![torrent("a", Downloading), torrent("b", Downloading)]);
+        let finished = apply_update(&mut torrents, partial(vec![state_only("a", Done)], &[]));
+        assert_eq!(finished, vec!["torrent a"]);
+        // b was not mentioned and is still downloading
+        assert_eq!(torrents["b"].state, Downloading);
+        // and is reported when its turn comes
+        assert_eq!(
+            apply_update(&mut torrents, partial(vec![state_only("b", Done)], &[])),
+            vec!["torrent b"]
+        );
+    }
+
+    #[test]
+    fn change_without_a_state_keeps_the_state() {
+        let mut torrents = known(vec![torrent("a", Downloading)]);
+        let rename = TorrentChange {
+            id: "a".into(),
+            name: Some("renamed".into()),
+            state: None,
+        };
+        assert!(apply_update(&mut torrents, partial(vec![rename], &[])).is_empty());
+        assert_eq!(torrents["a"], Known { name: "renamed".into(), state: Downloading });
+        assert_eq!(
+            apply_update(&mut torrents, partial(vec![state_only("a", Done)], &[])),
+            vec!["renamed"]
+        );
+    }
+
+    #[test]
+    fn change_ignores_downloads_that_stopped() {
+        let mut torrents = known(vec![torrent("a", Downloading)]);
+        assert!(apply_update(&mut torrents, partial(vec![state_only("a", Other)], &[])).is_empty());
+        // stopped, then found complete: that is not a download finishing
+        assert!(apply_update(&mut torrents, partial(vec![state_only("a", Done)], &[])).is_empty());
+    }
+
+    #[test]
+    fn change_adds_new_torrents_and_drops_removed_ones() {
+        let mut torrents = known(vec![torrent("a", Downloading)]);
+        let finished = apply_update(&mut torrents, partial(vec![torrent("new", Done)], &["a"]));
+        assert!(finished.is_empty());
+        assert!(torrents.contains_key("new"));
+        assert!(!torrents.contains_key("a"));
+        // a change for a torrent that is not known and not fully described is skipped
+        apply_update(&mut torrents, partial(vec![state_only("ghost", Done)], &[]));
+        assert!(!torrents.contains_key("ghost"));
     }
 
     #[test]
     fn parses_what_the_frontend_sends() {
-        let parsed: Vec<TorrentSummary> = serde_json::from_str(
-            r#"[{"id":"aa","name":"x","state":"downloading"},{"id":"bb","name":"y","state":"done"},{"id":"cc","name":"z","state":"other"}]"#,
+        let update: TorrentUpdate = serde_json::from_str(
+            r#"{"full":false,"changes":[{"id":"aa","name":"x","state":"downloading"},{"id":"bb","state":"done"},{"id":"cc","name":"z"}],"removed":["dd"]}"#,
         )
         .unwrap();
-        assert_eq!(parsed[0], summary_named("aa", "x", CompletionState::Downloading));
-        assert_eq!(parsed[1].state, CompletionState::Done);
-        assert_eq!(parsed[2].state, CompletionState::Other);
-    }
+        assert!(!update.full);
+        assert_eq!(update.changes[0], TorrentChange { id: "aa".into(), name: Some("x".into()), state: Some(Downloading) });
+        assert_eq!(update.changes[1], state_only("bb", Done));
+        assert_eq!(update.changes[2].state, None);
+        assert_eq!(update.removed, vec!["dd"]);
 
-    fn summary_named(id: &str, name: &str, state: CompletionState) -> TorrentSummary {
-        TorrentSummary {
-            id: id.into(),
-            name: name.into(),
-            state,
-        }
+        let full: TorrentUpdate = serde_json::from_str(r#"{"full":true,"changes":[{"id":"aa","name":"x","state":"other"}]}"#).unwrap();
+        assert!(full.full);
+        assert!(full.removed.is_empty());
+        assert_eq!(full.changes[0].state, Some(Other));
     }
 }

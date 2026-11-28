@@ -30,6 +30,8 @@ describe("torrentFromRaw", () => {
 
     it("normalizes the download directory to forward slashes", () => {
         expect(torrent().downloadDir).toBe("D:/Downloads/linux");
+        // there is no such field, the content is under the torrent's name
+        expect(torrent().contentPath).toBe("");
     });
 
     it("reports the first tracker's host without port or scheme", () => {
@@ -282,6 +284,7 @@ describe("session", () => {
             speedLimitUp: 100,
             freeSpace: 123456789,
             seedRatioLimit: 2,
+            queueing: true,
         });
     });
 

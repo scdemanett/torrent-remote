@@ -53,10 +53,17 @@ export const ServerTabs = React.forwardRef<ServerTabsRef, ServerTabsProps>(funct
         currentTab: config.values.app.lastTab,
     });
 
+    const restoredTabs = useRef(tabs);
+
     useEffect(() => {
         config.setOpenTabs(tabs.openTabs, tabs.currentTab);
         if (tabs.currentTab < 0) {
             void appWindow.setTitle("Torrent Remote");
+        }
+        // Settings are otherwise written when the app closes. Tabs are saved as
+        // they change so that they come back after a crash or a killed process too.
+        if (tabs !== restoredTabs.current) {
+            config.save().catch(console.error);
         }
     }, [config, tabs]);
 

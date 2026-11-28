@@ -19,7 +19,7 @@
 
 import React, { memo, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { SessionStatEntry, TorrentDetails, TorrentId } from "backend/types";
-import { bytesToHumanReadableStr, ensurePathDelimiter, fileSystemSafeName, secondsToHumanReadableStr, timestampToDateString, torrentProgressbarStyle } from "../trutil";
+import { bytesToHumanReadableStr, torrentContentPath, secondsToHumanReadableStr, timestampToDateString, torrentProgressbarStyle } from "../trutil";
 import { FileTreeTable, useUnwantedFiles } from "./tables/filetreetable";
 import { PiecesCanvas } from "./piecescanvas";
 import { ProgressBar } from "./progressbar";
@@ -248,7 +248,7 @@ function TorrentDetails(props: { torrent: TorrentDetails }) {
     const { categories } = useCapabilities();
     const labelNames = useLabelNames();
 
-    const fullPath = ensurePathDelimiter(props.torrent.downloadDir) + fileSystemSafeName(props.torrent.name);
+    const fullPath = torrentContentPath(props.torrent);
 
     const [ref, rect] = useResizeObserver<HTMLDivElement>();
 

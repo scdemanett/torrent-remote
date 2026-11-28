@@ -4,7 +4,7 @@ import {
     sessionStateFromRaw, settingsFromRaw, statsFromRaw, torrentFromRaw, trackersFromRaw, versionAtLeast,
 } from "./mapping";
 import {
-    files, infoTorrent, peers, preferences, properties, serverState, trackers,
+    files, infoTorrent, peers, preferences, properties, seedingTorrent, serverState, trackers,
 } from "test/fixtures/qbittorrent";
 
 function torrent(overrides: Record<string, unknown> = {}) {
@@ -114,6 +114,66 @@ describe("torrentFromRaw", () => {
     });
 });
 
+describe("a torrent as a live qBittorrent 5 lists it", () => {
+    const t = torrentFromRaw(seedingTorrent());
+
+    it("is a seeding torrent in its category, without tags", () => {
+        expect(t).toMatchObject({
+            id: "8f70ffcf37b80e26076fe50843672ec0a3e45345",
+            status: "seeding",
+            hasMetadata: true,
+            hasError: false,
+            category: "Uploads",
+            labels: [],
+            isPrivate: true,
+            downloadDir: "D:/Torrent Uploads",
+            contentPath: "D:/Torrent Uploads/Some Artist - Some Album (2016) [FLAC]",
+            mainTracker: "tracker.example.org",
+            percentDone: 1,
+            leftUntilDone: 0,
+        });
+    });
+
+    it("has no eta, queue position or limits where the server has none", () => {
+        expect(t).toMatchObject({
+            eta: -1,
+            queuePosition: -1,
+            downloadLimited: false,
+            uploadLimited: false,
+            seedRatioMode: "global",
+            seedRatioLimit: 0,
+            seedIdleMode: "global",
+            seedIdleLimit: 0,
+        });
+    });
+
+    it("takes pieces, creation date and peer limit from the list", () => {
+        expect(t).toMatchObject({
+            pieceCount: 691,
+            pieceSize: 262144,
+            dateCreated: 1480902838,
+            corruptEver: 0,
+            peerLimit: 206,
+            seedsTotal: 4,
+            peersTotal: 0,
+        });
+    });
+
+    it("copes with the odd values", () => {
+        // seeding time can exceed the time the torrent was active
+        expect(t.secondsDownloading).toBe(0);
+        expect(t.secondsSeeding).toBe(154814301);
+        // dates that are not known come as -1 or another negative number
+        expect(torrentFromRaw(seedingTorrent({ creation_date: -1, last_activity: -8, completion_on: -1 })))
+            .toMatchObject({ dateCreated: 0, activityDate: 0, doneDate: 0 });
+    });
+
+    it("trusts has_metadata over the state", () => {
+        expect(torrentFromRaw(seedingTorrent({ has_metadata: false })).hasMetadata).toBe(false);
+        expect(torrentFromRaw(seedingTorrent({ state: "stoppedUP" })).status).toBe("stopped");
+    });
+});
+
 describe("details", () => {
     const details = detailsFromRaw({
         info: infoTorrent(),
@@ -211,7 +271,16 @@ describe("session", () => {
             speedLimitUp: 1000,
             freeSpace: 123456789,
             seedRatioLimit: 2,
+            queueing: true,
         });
+    });
+
+    it("follows the server state for whether torrents are queued", () => {
+        const state = (p: Record<string, unknown>, s: Record<string, unknown>) =>
+            sessionStateFromRaw("v5.0.2", "2.11.2", preferences(p), serverState(s)).queueing;
+        expect(state({ queueing_enabled: false }, {})).toBe(false);
+        expect(state({ queueing_enabled: false }, { queueing: true })).toBe(true);
+        expect(state({ queueing_enabled: true }, { queueing: false })).toBe(false);
     });
 
     it("refuses servers that are too old", () => {

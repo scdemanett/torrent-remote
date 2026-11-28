@@ -12,7 +12,9 @@ interface Call {
 }
 
 /** A daemon that answers each RPC method with the given arguments */
-function daemon(answers: Record<string, (args: Record<string, unknown>) => unknown>, sessionOverrides = {}) {
+function daemon(
+    answers: Record<string, (args: Record<string, unknown>) => unknown>, sessionOverrides = {}, now?: () => number,
+) {
     const calls: Call[] = [];
     const server = fakeServer((request): FakeResponse => {
         const call = JSON.parse(request.body as string) as Call;
@@ -24,7 +26,7 @@ function daemon(answers: Record<string, (args: Record<string, unknown>) => unkno
         if (answer === undefined) return { body: { result: "success", arguments: {} } };
         return { body: { result: "success", arguments: answer(call.arguments ?? {}) } };
     });
-    const backend = new TransmissionBackend(connection, server.send);
+    const backend = new TransmissionBackend(connection, server.send, now);
     return { backend, calls, requests: server.requests };
 }
 
@@ -94,6 +96,114 @@ describe("TransmissionBackend", () => {
         const fields = last(calls).arguments?.fields as string[];
         expect(fields).toContain("bandwidthPriority");
         expect(fields).not.toContain("files");
+    });
+
+    describe("the torrent list", () => {
+        /** A daemon with two torrents and a clock that only moves when told to */
+        function listing() {
+            const clock = { now: 1_000_000 };
+            const torrents = [
+                listTorrent({ id: 1, hashString: "aa", name: "one", status: 4 }),
+                listTorrent({ id: 2, hashString: "bb", name: "two", status: 6 }),
+            ];
+            const state = { recent: [] as Array<Record<string, unknown>>, removed: [] as number[] };
+            const result = daemon({
+                "torrent-get": (args) => args.ids === "recently-active"
+                    ? { torrents: state.recent, removed: state.removed }
+                    : { torrents },
+            }, {}, () => clock.now);
+            const gets = () => result.calls.filter((c) => c.method === "torrent-get").map((c) => c.arguments?.ids);
+            return { ...result, clock, torrents, state, gets };
+        }
+
+        it("is fetched completely once, then only what changed lately", async () => {
+            const { backend, clock, state, gets } = listing();
+            expect((await backend.getTorrents(["name"])).map((t) => t.id)).toEqual(["aa", "bb"]);
+
+            clock.now += 5000;
+            state.recent = [listTorrent({ id: 1, hashString: "aa", name: "one", status: 6 })];
+            const after = await backend.getTorrents(["name"]);
+
+            expect(after.map((t) => [t.id, t.status])).toEqual([["aa", "seeding"], ["bb", "seeding"]]);
+            expect(gets()).toEqual([undefined, "recently-active"]);
+        });
+
+        it("keeps the same object for a torrent that did not change", async () => {
+            const { backend, clock, state } = listing();
+            const before = await backend.getTorrents(["name"]);
+            clock.now += 5000;
+            state.recent = [listTorrent({ id: 1, hashString: "aa", name: "renamed" })];
+            const after = await backend.getTorrents(["name"]);
+            expect(after[1]).toBe(before[1]);
+            expect(after[0].name).toBe("renamed");
+        });
+
+        it("adds new torrents and drops removed ones", async () => {
+            const { backend, clock, state } = listing();
+            await backend.getTorrents(["name"]);
+            clock.now += 5000;
+            state.recent = [listTorrent({ id: 3, hashString: "cc", name: "three" })];
+            state.removed = [1];
+            expect((await backend.getTorrents(["name"])).map((t) => t.id)).toEqual(["bb", "cc"]);
+        });
+
+        it("is fetched completely again when the last update is too old to build on", async () => {
+            const { backend, clock, gets } = listing();
+            await backend.getTorrents(["name"]);
+            // e.g. the window was minimized and updates slowed down
+            clock.now += 45_000;
+            await backend.getTorrents(["name"]);
+            expect(gets()).toEqual([undefined, undefined]);
+        });
+
+        it("is fetched completely once a minute whatever happens", async () => {
+            const { backend, clock, gets } = listing();
+            await backend.getTorrents(["name"]);
+            for (let i = 0; i < 12; i++) {
+                clock.now += 5000;
+                await backend.getTorrents(["name"]);
+            }
+            const calls = gets();
+            expect(calls.slice(0, 12)).toEqual([undefined, ...Array(11).fill("recently-active")]);
+            expect(calls[12]).toBeUndefined();
+        });
+
+        it("is fetched completely when other columns are needed", async () => {
+            const { backend, clock, gets } = listing();
+            await backend.getTorrents(["name"]);
+            clock.now += 5000;
+            await backend.getTorrents(["name", "priority"]);
+            expect(gets()).toEqual([undefined, undefined]);
+        });
+
+        it("is fetched completely after anything was changed", async () => {
+            const { backend, clock, gets } = listing();
+            await backend.getTorrents(["name"]);
+            clock.now += 1000;
+            await backend.torrentAction("stop", ["aa"]);
+            await backend.getTorrents(["name"]);
+            clock.now += 1000;
+            await backend.setSession({ altSpeedEnabled: true });
+            await backend.getTorrents(["name"]);
+            // reading the session or a torrent's details changes nothing
+            clock.now += 1000;
+            await backend.getSession();
+            await backend.getTorrents(["name"]);
+            expect(gets()).toEqual([undefined, undefined, undefined, "recently-active"]);
+        });
+
+        it("asks again when something was changed while it waited for the recent ones", async () => {
+            const { backend, clock, gets } = listing();
+            await backend.getTorrents(["name"]);
+            clock.now += 5000;
+            // the change goes out first and is under way when the list is asked for
+            const [, torrents] = await Promise.all([
+                backend.torrentAction("stop", ["aa"]),
+                backend.getTorrents(["name"]),
+            ]);
+            expect(torrents).toHaveLength(2);
+            expect(gets()[gets().length - 1]).toBeUndefined();
+        });
     });
 
     it("fetches details by hash", async () => {

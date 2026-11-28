@@ -127,7 +127,10 @@ function tagsFromRaw(tags: unknown): string[] {
 export function torrentFromRaw(t: Raw): Torrent {
     const status = statusFromRaw(t);
     const errorText = errorFromRaw(t);
-    const hasMetadata = t.state !== "metaDL" && t.state !== "forcedMetaDL";
+    // reported directly by qBittorrent 5, told from the state before that
+    const hasMetadata = typeof t.has_metadata === "boolean"
+        ? t.has_metadata
+        : t.state !== "metaDL" && t.state !== "forcedMetaDL";
     const ratioLimit = (t.ratio_limit ?? -2) as number;
     const idleLimit = (t.inactive_seeding_time_limit ?? -2) as number;
 
@@ -141,6 +144,8 @@ export function torrentFromRaw(t: Raw): Torrent {
         hasError: errorText !== "" || t.has_tracker_error === true,
         errorText,
         downloadDir: ((t.save_path ?? "") as string).replaceAll("\\", "/"),
+        // the content may have been renamed or added without its top folder
+        contentPath: ((t.content_path ?? "") as string).replaceAll("\\", "/"),
         labels: tagsFromRaw(t.tags),
         category: t.category ?? "",
         magnetLink: t.magnet_uri ?? "",
@@ -152,7 +157,7 @@ export function torrentFromRaw(t: Raw): Torrent {
         haveValid: t.completed ?? 0,
         downloadedEver: t.downloaded ?? 0,
         uploadedEver: t.uploaded ?? 0,
-        corruptEver: 0,
+        corruptEver: t.total_wasted ?? 0,
         percentDone: t.progress ?? 0,
         recheckProgress: status === "verifying" ? t.progress ?? 0 : 0,
         metadataPercentComplete: hasMetadata ? 1 : 0,
@@ -165,7 +170,7 @@ export function torrentFromRaw(t: Raw): Torrent {
         addedDate: timestamp(t.added_on),
         doneDate: timestamp(t.completion_on),
         activityDate: timestamp(t.last_activity),
-        dateCreated: 0,
+        dateCreated: timestamp(t.creation_date),
         secondsDownloading: Math.max((t.time_active ?? 0) - (t.seeding_time ?? 0), 0),
         secondsSeeding: t.seeding_time ?? 0,
 
@@ -183,14 +188,15 @@ export function torrentFromRaw(t: Raw): Torrent {
         priority: 0,
         bandwidthGroup: "",
         fileCount: -1,
-        pieceCount: -1,
-        pieceSize: 0,
+        // pieces are part of the list since qBittorrent 5, of the details before that
+        pieceCount: t.pieces_num ?? -1,
+        pieceSize: t.piece_size ?? 0,
 
         downloadLimited: t.dl_limit > 0,
         downloadLimit: t.dl_limit > 0 ? Math.round(t.dl_limit / KB) : 0,
         uploadLimited: t.up_limit > 0,
         uploadLimit: t.up_limit > 0 ? Math.round(t.up_limit / KB) : 0,
-        peerLimit: -1,
+        peerLimit: t.connections_limit ?? -1,
         honorsSessionLimits: true,
         seedRatioMode: limitMode(ratioLimit),
         seedRatioLimit: ratioLimit >= 0 ? ratioLimit : Math.max(t.max_ratio ?? 0, 0),
@@ -329,12 +335,12 @@ export function detailsFromRaw(raw: RawDetails): TorrentDetails {
 
     return {
         ...torrent,
-        dateCreated: timestamp(properties.creation_date),
-        corruptEver: properties.total_wasted ?? 0,
-        pieceCount: properties.pieces_num ?? 0,
-        pieceSize: properties.piece_size ?? 0,
+        dateCreated: timestamp(properties.creation_date) || torrent.dateCreated,
+        corruptEver: properties.total_wasted ?? torrent.corruptEver,
+        pieceCount: properties.pieces_num ?? Math.max(torrent.pieceCount, 0),
+        pieceSize: properties.piece_size ?? torrent.pieceSize,
         fileCount: raw.files.length,
-        peerLimit: properties.nb_connections_limit ?? -1,
+        peerLimit: properties.nb_connections_limit ?? torrent.peerLimit,
         trackerStatus: stopped || trackers.length === 0 ? "" : trackers[0].status,
         trackerDownloads: stopped || downloads.length === 0 ? -1 : downloads.reduce((a, b) => a + b, 0),
         comment: properties.comment ?? "",
@@ -379,6 +385,8 @@ export function sessionStateFromRaw(version: string, apiVersion: string, prefere
         speedLimitUp: speedLimit(preferences.up_limit),
         freeSpace: serverState.free_space_on_disk ?? 0,
         seedRatioLimit: preferences.max_ratio_enabled === true ? preferences.max_ratio ?? 0 : 0,
+        // the server state follows changes made elsewhere, the preferences are only read now and then
+        queueing: (serverState.queueing ?? preferences.queueing_enabled) === true,
     };
 }
 

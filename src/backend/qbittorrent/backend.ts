@@ -66,6 +66,12 @@ export class QBittorrentBackend implements Backend {
     private serverState: Raw = {};
     /** response id of the last sync/maindata call, the next one only returns changes */
     private syncId = 0;
+    /** every torrent as the server last described it, by hash, kept up to date by sync() */
+    private readonly rawTorrents = new Map<string, Raw>();
+    /** torrents translated already; an entry is dropped when its torrent changes */
+    private readonly torrents = new Map<string, Torrent>();
+    /** the sync call in flight, others wait for it so no change is applied twice or out of order */
+    private syncing: Promise<void> = Promise.resolve();
 
     constructor(connection: ServerConnection, send?: HttpSend) {
         this.base = connection.url.replace(/\/+$/, "").replace(/\/api\/v2$/, "");
@@ -155,13 +161,37 @@ export class QBittorrentBackend implements Backend {
         return versionAtLeast(this.apiVersion, version);
     }
 
-    /** Fetches what changed in the server's state since the last call */
-    private async syncServerState() {
-        const data = await this.getJson("sync/maindata", { rid: this.syncId });
-        if (typeof data.rid === "number") this.syncId = data.rid;
-        this.serverState = data.full_update === true
-            ? { ...data.server_state }
-            : { ...this.serverState, ...data.server_state };
+    /**
+     * Fetches what changed on the server since the last call and applies it
+     * to the copies kept here: the server's state and the list of torrents.
+     * With thousands of torrents that is a small fraction of the full list.
+     */
+    private async sync() {
+        const run = async () => {
+            const data = await this.getJson("sync/maindata", { rid: this.syncId });
+            if (typeof data.rid === "number") this.syncId = data.rid;
+
+            if (data.full_update === true) {
+                // the first call, or the server lost track of what we have
+                this.serverState = {};
+                this.rawTorrents.clear();
+                this.torrents.clear();
+            }
+            this.serverState = { ...this.serverState, ...data.server_state };
+
+            // only the fields that changed are sent, and the hash is the key
+            for (const [hash, changes] of Object.entries((data.torrents ?? {}) as Record<string, Raw>)) {
+                this.rawTorrents.set(hash, { ...this.rawTorrents.get(hash), ...changes, hash });
+                this.torrents.delete(hash);
+            }
+            for (const hash of (data.torrents_removed ?? []) as string[]) {
+                this.rawTorrents.delete(hash);
+                this.torrents.delete(hash);
+            }
+        };
+
+        this.syncing = this.syncing.catch(() => { }).then(run);
+        await this.syncing;
     }
 
     private async fetchPreferences() {
@@ -175,14 +205,14 @@ export class QBittorrentBackend implements Backend {
             this.capabilities = capabilitiesFromRaw(this.apiVersion);
             await this.fetchPreferences();
         }
-        await this.syncServerState();
+        await this.sync();
         return sessionStateFromRaw(this.version, this.apiVersion, this.preferences, this.serverState);
     }
 
     async getSettings(): Promise<SessionSettings> {
         if (this.apiVersion === "") await this.getSession();
         await this.fetchPreferences();
-        await this.syncServerState();
+        await this.sync();
         return settingsFromRaw(this.version, this.apiVersion, this.preferences, this.serverState);
     }
 
@@ -206,13 +236,21 @@ export class QBittorrentBackend implements Backend {
     }
 
     async getSessionStats(): Promise<SessionStatistics> {
-        await this.syncServerState();
+        await this.sync();
         return statsFromRaw(this.serverState);
     }
 
     async getTorrents(): Promise<Torrent[]> {
-        const torrents = await this.getJson<Raw[]>("torrents/info");
-        return torrents.map(torrentFromRaw);
+        await this.sync();
+        // torrents that did not change keep the object they had
+        return Array.from(this.rawTorrents, ([hash, raw]) => {
+            let torrent = this.torrents.get(hash);
+            if (torrent === undefined) {
+                torrent = torrentFromRaw(raw);
+                this.torrents.set(hash, torrent);
+            }
+            return torrent;
+        });
     }
 
     private async getRawTorrents(ids: TorrentId[]): Promise<Raw[]> {

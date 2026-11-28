@@ -57,6 +57,7 @@ const fieldSources: Record<TorrentField, readonly TorrentFieldsType[]> = {
     hasError: ["error", "errorString", "trackerStats", "status"],
     errorText: ["error", "errorString", "trackerStats", "status"],
     downloadDir: ["downloadDir"],
+    contentPath: [],
     labels: ["labels"],
     category: [],
     magnetLink: ["magnetLink"],
@@ -198,6 +199,7 @@ export function torrentFromRaw(t: Raw): Torrent {
         hasError: (t.error !== undefined && t.error > 0) || errorText !== "",
         errorText,
         downloadDir: ((t.downloadDir ?? "") as string).replaceAll("\\", "/"),
+        contentPath: "",
         labels: t.labels ?? [],
         category: "",
         magnetLink: t.magnetLink ?? "",
@@ -379,7 +381,7 @@ export const actionMethods: Record<TorrentAction, string> = {
     queueDown: "queue-move-down",
 };
 
-type SettingKey = Exclude<keyof SessionSettings, "version" | "unsupported" | "freeSpace">;
+type SettingKey = Exclude<keyof SessionSettings, "version" | "unsupported" | "freeSpace" | "queueing">;
 
 const settingNames: Record<SettingKey, string> = {
     altSpeedEnabled: "alt-speed-enabled",
@@ -450,6 +452,8 @@ export function sessionStateFromRaw(session: Raw): SessionState {
         speedLimitUp: session["speed-limit-up"] ?? 0,
         freeSpace: session["download-dir-free-space"] ?? 0,
         seedRatioLimit: session.seedRatioLimit ?? 0,
+        // every torrent has a queue position, whether the queues are limited or not
+        queueing: true,
     };
 }
 

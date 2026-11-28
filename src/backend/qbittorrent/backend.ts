@@ -78,6 +78,16 @@ export class QBittorrentBackend implements Backend {
     private synced = false;
     /** the login in flight, so that requests refused at the same time log in once */
     private loggingIn?: Promise<void>;
+    /**
+     * Set once the server turned the user name and password down. They are
+     * not tried again: every update would, and a few failed attempts get the
+     * address banned. Corrected settings make a new backend.
+     */
+    private loginRejected?: ApiError;
+    /** counts the requests that changed something on the server */
+    private changes = 0;
+    /** what `changes` was when the sync call in flight started */
+    private syncStartedAt = 0;
 
     constructor(connection: ServerConnection, send?: HttpSend) {
         this.base = connection.url.replace(/\/+$/, "").replace(/\/api\/v2$/, "");
@@ -111,7 +121,8 @@ export class QBittorrentBackend implements Backend {
         const text = response.ok ? await response.text() : "";
         // a wrong password is answered with 401 since API 2.14.0, with "Fails." before
         if (response.status === 401 || text.trim() === "Fails.") {
-            throw new ApiError("Login failed: wrong user name or password");
+            this.loginRejected = new ApiError("Login failed: wrong user name or password");
+            throw this.loginRejected;
         }
         if (response.status === 403) {
             throw new ApiError("Login refused: too many failed attempts, this address is banned for now");
@@ -122,6 +133,7 @@ export class QBittorrentBackend implements Backend {
 
     /** Logs in, together with whoever else is doing so right now */
     private async loginOnce() {
+        if (this.loginRejected !== undefined) throw this.loginRejected;
         this.loggingIn ??= this.login().finally(() => {
             this.loggingIn = undefined;
         });
@@ -147,6 +159,8 @@ export class QBittorrentBackend implements Backend {
             await this.loginOnce();
             response = await this.request(method, ...build());
         }
+        // whether it worked or not, what was fetched before this may be out of date now
+        if (method === "POST") this.changes++;
         if (!response.ok) {
             const message = (await response.text().catch(() => "")).trim();
             if (response.status === 409 || response.status === 400 || response.status === 404) {
@@ -193,8 +207,9 @@ export class QBittorrentBackend implements Backend {
 
         // The first call returns everything, megabytes with thousands of
         // torrents. There is nothing here yet for it to be older than, so
-        // nobody waits to ask again after it.
-        if (!this.synced) {
+        // nobody waits to ask again after it, unless something was changed
+        // on the server since it started.
+        if (!this.synced && this.syncStartedAt === this.changes) {
             await this.syncing;
             return;
         }
@@ -209,6 +224,7 @@ export class QBittorrentBackend implements Backend {
     }
 
     private async startSync() {
+        this.syncStartedAt = this.changes;
         this.syncing = this.runSync().finally(() => {
             this.syncing = undefined;
         });

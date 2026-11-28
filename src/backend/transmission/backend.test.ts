@@ -176,6 +176,43 @@ describe("TransmissionBackend", () => {
             expect(gets()).toEqual([undefined, undefined]);
         });
 
+        it("is fetched completely after the daemon restarted and numbered its torrents anew", async () => {
+            const clock = { now: 1_000_000 };
+            let sessionId = "first";
+            const ids: unknown[] = [];
+            const server = fakeServer((request): FakeResponse => {
+                if (request.headers["X-Transmission-Session-Id"] !== sessionId) {
+                    return { status: 409, headers: { "X-Transmission-Session-Id": sessionId } };
+                }
+                const call = JSON.parse(request.body as string) as Call;
+                ids.push(call.arguments?.ids);
+                const restarted = sessionId === "second";
+                return {
+                    body: {
+                        result: "success",
+                        arguments: {
+                            torrents: [
+                                listTorrent({ id: restarted ? 1 : 2, hashString: "bb", name: "two" }),
+                                ...(call.arguments?.ids === undefined
+                                    ? [listTorrent({ id: restarted ? 2 : 1, hashString: "aa", name: "one" })]
+                                    : []),
+                            ],
+                        },
+                    },
+                };
+            });
+            const backend = new TransmissionBackend(connection, server.send, () => clock.now);
+
+            await backend.getTorrents(["name"]);
+            clock.now += 5000;
+            sessionId = "second";
+            const torrents = await backend.getTorrents(["name"]);
+
+            // the recent ones came back under other numbers, they are not added to the old list
+            expect(torrents.map((t) => t.id).sort()).toEqual(["aa", "bb"]);
+            expect(ids).toEqual([undefined, "recently-active", undefined]);
+        });
+
         it("is fetched completely after anything was changed", async () => {
             const { backend, clock, gets } = listing();
             await backend.getTorrents(["name"]);

@@ -127,11 +127,15 @@ export function useTorrentList(enabled: boolean, fields: readonly TorrentField[]
                     sentTo.current?.server === serverUrl ? sentTo.current.torrents : undefined, torrents);
                 sentTo.current = { server: serverUrl, torrents: sent };
                 if (!isEmptyUpdate(update)) {
-                    void invoke("process_torrents", {
+                    invoke("process_torrents", {
                         url: serverUrl,
                         update,
                         toast: config.values.app.toastNotifications,
                         sound: config.values.app.toastNotificationSound,
+                    }).catch((e: unknown) => {
+                        // it did not arrive, so what follows can not build on it: start over
+                        console.error("Sending torrent states failed", e);
+                        sentTo.current = undefined;
                     });
                 }
             }

@@ -70,6 +70,10 @@ pub enum PollOutcome {
     /// session id, qBittorrent's login cookie
     Retry(String),
     Failed,
+    /// The server turned the user name and password down. Asking again would
+    /// only get the address banned, so this server is left alone until its
+    /// configuration changes.
+    Rejected,
 }
 
 #[derive(Debug)]
@@ -164,6 +168,7 @@ async fn polling_task(app: AppHandle, name: String, toast: bool, sound: bool) {
             new_token = Some(token);
         }
 
+        let rejected = matches!(outcome, PollOutcome::Rejected);
         let mut new_sync_id = None;
         let connected = match outcome {
             PollOutcome::Torrents { update, sync_id } => {
@@ -193,6 +198,10 @@ async fn polling_task(app: AppHandle, name: String, toast: bool, sound: bool) {
                 data.sync_id = sync_id;
             }
         };
+        if rejected {
+            log::warn!("No longer polling {name}: its user name or password is wrong");
+            return;
+        }
     }
 }
 
@@ -380,6 +389,7 @@ mod qbittorrent {
     struct Torrent {
         name: Option<String>,
         state: Option<String>,
+        progress: Option<f64>,
     }
 
     #[derive(Deserialize, Debug, Default)]
@@ -393,14 +403,26 @@ mod qbittorrent {
     }
 
     /// The same split the frontend makes, see src/backend/qbittorrent/mapping.ts
-    fn completion_state(state: &str) -> CompletionState {
-        match state {
+    ///
+    /// A torrent that is being moved is downloading or done going by its
+    /// progress. A list of changes may not say what that is: then nothing is
+    /// reported and the torrent keeps the state it had. A download the server
+    /// moves when it completes would otherwise never be seen to finish.
+    fn completion_state(state: &str, progress: Option<f64>) -> Option<CompletionState> {
+        Some(match state {
             "downloading" | "stalledDL" | "forcedDL" | "metaDL" | "forcedMetaDL" | "allocating" => {
                 CompletionState::Downloading
             }
             "uploading" | "stalledUP" | "forcedUP" | "queuedUP" => CompletionState::Done,
+            "moving" => {
+                if progress? >= 1.0 {
+                    CompletionState::Done
+                } else {
+                    CompletionState::Downloading
+                }
+            }
             _ => CompletionState::Other,
-        }
+        })
     }
 
     /// Returns the update and the response id to ask for changes from next time
@@ -416,7 +438,7 @@ mod qbittorrent {
                 .map(|(hash, t)| TorrentChange {
                     id: hash,
                     name: t.name,
-                    state: t.state.as_deref().map(completion_state),
+                    state: t.state.as_deref().and_then(|s| completion_state(s, t.progress)),
                 })
                 .collect(),
             removed: data.torrents_removed,
@@ -441,9 +463,25 @@ mod qbittorrent {
             .map(str::to_string)
     }
 
+    enum LoginError {
+        /// Wrong user name or password
+        Rejected,
+        /// Anything else, which may be different the next time
+        Failed,
+    }
+
+    impl From<LoginError> for PollOutcome {
+        fn from(error: LoginError) -> Self {
+            match error {
+                LoginError::Rejected => PollOutcome::Rejected,
+                LoginError::Failed => PollOutcome::Failed,
+            }
+        }
+    }
+
     /// Returns the session cookie, an empty one if the server lets us in
     /// without (authentication can be turned off for some networks).
-    async fn login(client: &reqwest::Client, connection: &Connection) -> Option<String> {
+    async fn login(client: &reqwest::Client, connection: &Connection) -> Result<String, LoginError> {
         let base = base_url(connection);
         let response = client
             .post(format!("{base}/api/v2/auth/login"))
@@ -456,11 +494,17 @@ mod qbittorrent {
             .send()
             .await
             .inspect_err(|e| log::warn!("Error logging in during polling: {e:?}"))
-            .ok()?;
+            .map_err(|_| LoginError::Failed)?;
 
+        // a wrong password is answered with 401 since API 2.14.0
+        if response.status().as_u16() == 401 {
+            log::warn!("Login refused during polling: wrong user name or password");
+            return Err(LoginError::Rejected);
+        }
         if !response.status().is_success() {
+            // 403 is an address that is banned for now
             log::warn!("Login refused during polling: {:?}", response.status());
-            return None;
+            return Err(LoginError::Failed);
         }
         let cookie = session_cookie(
             response
@@ -473,9 +517,9 @@ mod qbittorrent {
         let body = response.text().await.unwrap_or_default();
         if body.trim() == "Fails." {
             log::warn!("Login refused during polling: wrong user name or password");
-            return None;
+            return Err(LoginError::Rejected);
         }
-        Some(cookie.unwrap_or_default())
+        Ok(cookie.unwrap_or_default())
     }
 
     /// Asks for what changed since `sync_id`; the server answers with the
@@ -488,8 +532,8 @@ mod qbittorrent {
     ) -> PollOutcome {
         let Some(cookie) = cookie else {
             return match login(client, connection).await {
-                Some(cookie) => PollOutcome::Retry(cookie),
-                None => PollOutcome::Failed,
+                Ok(cookie) => PollOutcome::Retry(cookie),
+                Err(e) => e.into(),
             };
         };
 
@@ -510,8 +554,8 @@ mod qbittorrent {
             // the session expired; the caller retries once, so a login that
             // keeps being rejected ends as a failure
             return match login(client, connection).await {
-                Some(cookie) => PollOutcome::Retry(cookie),
-                None => PollOutcome::Failed,
+                Ok(cookie) => PollOutcome::Retry(cookie),
+                Err(e) => e.into(),
             };
         }
         if !response.status().is_success() {
@@ -554,6 +598,27 @@ mod qbittorrent {
             assert_eq!(state_of(&update, "cc").state, Some(CompletionState::Other));
             assert_eq!(state_of(&update, "dd").state, Some(CompletionState::Downloading));
             assert_eq!(state_of(&update, "ee").state, Some(CompletionState::Other));
+        }
+
+        #[test]
+        fn a_torrent_being_moved_is_downloading_or_done_by_its_progress() {
+            let (update, _) = parse(
+                br#"{"rid":4,"full_update":true,"torrents":{
+                    "aa":{"name":"one","state":"moving","progress":1},
+                    "bb":{"name":"two","state":"moving","progress":0.4}
+                }}"#,
+            )
+            .unwrap();
+            assert_eq!(state_of(&update, "aa").state, Some(CompletionState::Done));
+            assert_eq!(state_of(&update, "bb").state, Some(CompletionState::Downloading));
+        }
+
+        #[test]
+        fn a_move_without_progress_leaves_the_state_as_it_was() {
+            // a finished download the server moves: downloading, moving, uploading.
+            // Calling "moving" anything else would hide that it just finished.
+            let (update, _) = parse(br#"{"rid":5,"torrents":{"aa":{"state":"moving"}}}"#).unwrap();
+            assert_eq!(state_of(&update, "aa").state, None);
         }
 
         #[test]

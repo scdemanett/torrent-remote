@@ -123,6 +123,29 @@ describe("QBittorrentBackend", () => {
             .rejects.toThrow("banned");
     });
 
+    it("does not try a user name and password again that the server turned down", async () => {
+        const server = fakeServer((request) =>
+            parse(request).path === "auth/login" ? { status: 401 } : { status: 403 });
+        const backend = new QBittorrentBackend(connection, server.send);
+
+        // every update would otherwise log in again, and a few failures get the address banned
+        await expect(backend.getTorrents()).rejects.toThrow("wrong user name or password");
+        await expect(backend.getTorrents()).rejects.toThrow("wrong user name or password");
+        await expect(backend.getSessionStats()).rejects.toThrow("wrong user name or password");
+
+        expect(server.requests.filter((r) => parse(r).path === "auth/login")).toHaveLength(1);
+    });
+
+    it("keeps trying while the address is banned, that passes", async () => {
+        const server = fakeServer(() => ({ status: 403 }));
+        const backend = new QBittorrentBackend(connection, server.send);
+
+        await expect(backend.getTorrents()).rejects.toThrow("banned");
+        await expect(backend.getTorrents()).rejects.toThrow("banned");
+
+        expect(server.requests.filter((r) => parse(r).path === "auth/login")).toHaveLength(2);
+    });
+
     it("reads the session once and then only what changed", async () => {
         const { backend, calls } = qbittorrent();
 
@@ -225,6 +248,18 @@ describe("QBittorrentBackend", () => {
             const rids = calls.filter((c) => c.path === "sync/maindata").map((c) => c.query.rid);
             expect(rids.filter((rid) => rid === "0")).toHaveLength(1);
             expect(rids.length).toBeLessThanOrEqual(2);
+        });
+
+        it("asks again after a change that was made while it was fetched in full", async () => {
+            const { backend, calls } = syncing(first, { rid: 2, torrents: { aa: { state: "stoppedDL" } } });
+            // the full list is under way when the torrent is stopped, so it may not show that
+            const loading = backend.getTorrents();
+            await backend.torrentAction("stop", ["aa"]);
+            const torrents = await backend.getTorrents();
+            await loading;
+
+            expect(torrents[0].status).toBe("stopped");
+            expect(calls.filter((c) => c.path === "sync/maindata").map((c) => c.query.rid)).toEqual(["0", "1"]);
         });
 
         it("asks once more for everyone who asks while an update is under way", async () => {

@@ -332,8 +332,36 @@ describe("session", () => {
             max_ratio_enabled: true,
             max_ratio: 1.5,
             max_inactive_seeding_time_enabled: false,
-            queueing_enabled: true,
+            // the switch that was turned, queueing is on in these preferences
+            queueing_enabled: false,
         });
+    });
+
+    it("follows the queue switch that was changed, the server has one for both", () => {
+        const on = preferences({ queueing_enabled: true });
+        const off = preferences({ queueing_enabled: false });
+        // the settings dialog sends both, only one of them was touched
+        expect(sessionChangesToRaw({ downloadQueueEnabled: false, seedQueueEnabled: true }, on))
+            .toEqual({ queueing_enabled: false });
+        expect(sessionChangesToRaw({ downloadQueueEnabled: true, seedQueueEnabled: false }, on))
+            .toEqual({ queueing_enabled: false });
+        expect(sessionChangesToRaw({ downloadQueueEnabled: false, seedQueueEnabled: true }, off))
+            .toEqual({ queueing_enabled: true });
+        expect(sessionChangesToRaw({ downloadQueueEnabled: true, seedQueueEnabled: true }, on))
+            .toEqual({ queueing_enabled: true });
+        expect(sessionChangesToRaw({ seedQueueEnabled: false }, on)).toEqual({ queueing_enabled: false });
+    });
+
+    it("refuses to turn a speed limit on without a limit", () => {
+        const unlimited = preferences({ dl_limit: 0, up_limit: 0 });
+        expect(() => sessionChangesToRaw({ speedLimitDownEnabled: true, speedLimitDown: 0 }, unlimited))
+            .toThrow("above 0");
+        expect(() => sessionChangesToRaw({ speedLimitUpEnabled: true }, unlimited)).toThrow("above 0");
+        // turned off, or on with a value the server has already, is fine
+        expect(sessionChangesToRaw({ speedLimitDownEnabled: false, speedLimitDown: 0 }, unlimited))
+            .toEqual({ dl_limit: 0 });
+        expect(sessionChangesToRaw({ speedLimitUpEnabled: true }, preferences({ up_limit: 2048 })))
+            .toEqual({ up_limit: 2048 });
     });
 
     it("uses the old name for adding stopped on qBittorrent 4", () => {

@@ -124,6 +124,9 @@ export class TransmissionBackend implements Backend {
             if (sid == null) {
                 throw new ApiError("Got 409 response without session id header");
             }
+            // A new id after there was one: the daemon restarted and numbers
+            // its torrents anew, the list kept by those numbers is worthless.
+            if (this.headers[SESSION_HEADER] !== undefined) this.list = undefined;
             this.headers[SESSION_HEADER] = sid;
 
             response = await this.post(body);

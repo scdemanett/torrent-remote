@@ -26,6 +26,7 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { ApiError } from "../backend";
 import type {
     Capabilities, Encryption, LimitMode, Peer, Priority, SessionChanges, SessionSettings, SessionState,
     SessionStatistics, Torrent, TorrentDetails, TorrentFile, TorrentStatus, Tracker,
@@ -463,9 +464,13 @@ export function sessionChangesToRaw(changes: SessionChanges, preferences: Raw): 
     };
     const limit = (enabled: boolean | undefined, value: number | undefined, current: unknown) => {
         if (enabled === false) return 0;
-        if (value !== undefined) return value * KB;
         // turned on without a new value: keep what is there
-        return current;
+        const bytes = value !== undefined ? value * KB : current;
+        // 0 is how the server spells "no limit", it would be turned off again without a word
+        if (enabled === true && !((bytes as number) > 0)) {
+            throw new ApiError("A speed limit above 0 is needed to turn limiting on");
+        }
+        return bytes;
     };
 
     if (changes.speedLimitDownEnabled !== undefined || changes.speedLimitDown !== undefined) {
@@ -513,7 +518,11 @@ export function sessionChangesToRaw(changes: SessionChanges, preferences: Raw): 
     set("lpdEnabled", "lsd");
 
     if (changes.downloadQueueEnabled !== undefined || changes.seedQueueEnabled !== undefined) {
-        raw.queueing_enabled = changes.downloadQueueEnabled === true || changes.seedQueueEnabled === true;
+        // One switch for both: the settings dialog sends the two together,
+        // so follow the one that differs from what the server has now.
+        const current = preferences.queueing_enabled === true;
+        const wanted = [changes.downloadQueueEnabled, changes.seedQueueEnabled].filter((v) => v !== undefined);
+        raw.queueing_enabled = wanted.find((v) => v !== current) ?? current;
     }
     set("downloadQueueSize", "max_active_downloads");
     set("seedQueueSize", "max_active_uploads");

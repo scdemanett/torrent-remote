@@ -54,6 +54,8 @@ function qbittorrent(options: ServerOptions = {}) {
     const torrents = options.torrents ?? [infoTorrent()];
     const server = fakeServer((request): FakeResponse => {
         const call = parse(request);
+        // every connection starts with it, see the test of that
+        if (call.path === "auth/logout") return { body: "" };
         calls.push(call);
         const answer = options.answers?.[call.path];
         if (answer !== undefined) return answer(call);
@@ -84,8 +86,8 @@ describe("QBittorrentBackend", () => {
     it("calls the api under the web interface's address, as coming from it", async () => {
         const { backend, requests } = qbittorrent();
         await backend.getTorrents();
-        expect(requests[0].url).toBe("http://pc.example:9090/api/v2/sync/maindata?rid=0");
-        expect(requests[0].headers).toEqual({
+        expect(requests[1].url).toBe("http://pc.example:9090/api/v2/sync/maindata?rid=0");
+        expect(requests[1].headers).toEqual({
             Origin: "http://pc.example:9090",
             Referer: "http://pc.example:9090/",
         });
@@ -106,7 +108,28 @@ describe("QBittorrentBackend", () => {
         const torrents = await backend.getTorrents();
 
         expect(torrents).toHaveLength(1);
-        expect(server.requests.map((r) => parse(r).path)).toEqual(["sync/maindata", "auth/login", "sync/maindata"]);
+        expect(server.requests.map((r) => parse(r).path))
+            .toEqual(["auth/logout", "sync/maindata", "auth/login", "sync/maindata"]);
+    });
+
+    it("ends the session an earlier connection left open, so the password is asked for", async () => {
+        // the http client still has the cookie of a session, the password was changed since
+        let session = true;
+        const server = fakeServer((request): FakeResponse => {
+            const call = parse(request);
+            if (call.path === "auth/logout") {
+                session = false;
+                return { body: "" };
+            }
+            if (call.path === "auth/login") return { status: 401 };
+            return session ? { body: maindata([infoTorrent()]) } : { status: 403 };
+        });
+        const backend = new QBittorrentBackend(connection, server.send);
+
+        await expect(backend.getTorrents()).rejects.toThrow("wrong user name or password");
+        await expect(backend.getSessionStats()).rejects.toThrow("wrong user name or password");
+
+        expect(server.requests.filter((r) => parse(r).path === "auth/logout")).toHaveLength(1);
     });
 
     it("explains a refused login", async () => {

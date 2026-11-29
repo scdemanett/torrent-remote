@@ -102,6 +102,10 @@ export class QBittorrentBackend implements Backend {
      * address banned. Corrected settings make a new backend.
      */
     private loginRejected?: ApiError;
+    /** whether the session an earlier connection left behind has been ended */
+    private sessionEnded = false;
+    /** the request in flight that ends it */
+    private endingSession?: Promise<void>;
     /** counts the requests that changed something on the server */
     private changes = 0;
     /** what `changes` was when the sync call in flight started */
@@ -158,6 +162,22 @@ export class QBittorrentBackend implements Backend {
         await this.loggingIn;
     }
 
+    /**
+     * Ends the session that is still open from an earlier connection. The http
+     * client keeps the session cookie, on disk too, and the server asks no one
+     * with a session for the password: without this a wrong or changed
+     * password went unnoticed until the session ran out, which it does not
+     * while it is in use.
+     */
+    private async endOldSession() {
+        if (this.sessionEnded) return;
+        this.endingSession ??= this.request("POST", "auth/logout")
+            // refused when there was no session, which is as good
+            .then(() => { this.sessionEnded = true; })
+            .finally(() => { this.endingSession = undefined; });
+        await this.endingSession;
+    }
+
     /** Sends a request, logging in first if the server asks for it */
     private async call(method: "GET" | "POST", path: string, params?: Params | FormData): Promise<Response> {
         const build = (): [string, URLSearchParams | FormData | undefined] => {
@@ -171,6 +191,7 @@ export class QBittorrentBackend implements Backend {
             return [path, search];
         };
 
+        await this.endOldSession();
         let response = await this.request(method, ...build());
         if (response.status === 403) {
             // not logged in, or the session expired

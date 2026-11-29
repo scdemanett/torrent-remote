@@ -38,10 +38,10 @@ body:
       label: OS version or browser
       placeholder: "Windows 11 24H2, macOS 15, Ubuntu 24.04, Firefox 140"
   - type: input
-    id: transmission-version
+    id: server-version
     attributes:
-      label: Transmission version
-      placeholder: "4.0.6"
+      label: Server and its version
+      placeholder: "Transmission 4.0.6, qBittorrent 5.0.2"
   - type: textarea
     id: logs
     attributes:

@@ -3,3 +3,6 @@ contact_links:
   - name: Transmission daemon problems
     url: https://github.com/transmission/transmission/issues
     about: Problems with downloading, seeding or the daemon itself belong with Transmission.
+  - name: qBittorrent problems
+    url: https://github.com/qbittorrent/qBittorrent/issues
+    about: Problems with downloading, seeding or qBittorrent itself belong with qBittorrent.

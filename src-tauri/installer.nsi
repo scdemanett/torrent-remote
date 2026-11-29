@@ -694,7 +694,7 @@ Section Install
   ; ============ Torrent Remote edit begin ===============
   ; Register Windows Capabilities
   WriteRegStr SHCTX "Software\${PROGID}\Capabilities" "ApplicationName" "${PRODUCTNAME}"
-  WriteRegStr SHCTX "Software\${PROGID}\Capabilities" "ApplicationDescription" "Remote GUI for Transmission torrent daemon"
+  WriteRegStr SHCTX "Software\${PROGID}\Capabilities" "ApplicationDescription" "Remote GUI for the Transmission and qBittorrent torrent daemons"
   WriteRegStr SHCTX "Software\${PROGID}\Capabilities\FileAssociations" ".torrent" "${PROGID}.File.Torrent"
   WriteRegStr SHCTX "Software\${PROGID}\Capabilities\UrlAssociations" "magnet" "${PROGID}.Url.Magnet"
   WriteRegStr SHCTX "Software\RegisteredApplications" "${PROGID}" "Software\${PROGID}\Capabilities"

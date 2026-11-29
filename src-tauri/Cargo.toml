@@ -1,7 +1,7 @@
 [package]
 name = "torrent-remote"
 version = "2.2.5"
-description = "Remote control GUI for Transmission torrent daemon"
+description = "Remote control GUI for the Transmission and qBittorrent torrent daemons"
 authors = ["qu1ck", "Steven Demanett"]
 license = "GNU-AGPL-3.0"
 repository = "https://github.com/scdemanett/torrent-remote/"

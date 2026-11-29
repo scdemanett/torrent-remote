@@ -35,8 +35,8 @@
     "externalBin": [],
     "copyright": "",
     "category": "Utility",
-    "shortDescription": "Transmission torrent daemon remote GUI",
-    "longDescription": "Remote control GUI for Transmission torrent daemon",
+    "shortDescription": "Transmission and qBittorrent remote GUI",
+    "longDescription": "Remote control GUI for the Transmission and qBittorrent torrent daemons",
     "macOS": {
       "frameworks": [],
       "minimumSystemVersion": "",
@@ -94,7 +94,7 @@
       }
     },
     "cli": {
-      "description": "Torrent Remote - Remote control GUI for the Transmission torrent daemon",
+      "description": "Torrent Remote - Remote control GUI for the Transmission and qBittorrent torrent daemons",
       "args": [
         {
           "name": "torrent",

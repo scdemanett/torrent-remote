@@ -1,5 +1,5 @@
 /**
- * Torrent Remote - remote GUI for transmission torrent daemon
+ * Torrent Remote - remote GUI for torrent daemons
  * Copyright (C) 2026  Steven Demanett
  *
  * This program is free software: you can redistribute it and/or modify

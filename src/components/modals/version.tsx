@@ -1,5 +1,5 @@
 /**
- * Torrent Remote - remote GUI for transmission torrent daemon
+ * Torrent Remote - remote GUI for torrent daemons
  * Copyright (C) 2023  qu1ck (mail at qu1ck.org)
  * Copyright (C) 2026  Steven Demanett
  *
@@ -66,9 +66,11 @@ export function VersionModal({ opened, close }: ModalState) {
             className="p-2"
         >
             <div>
-                Remote interface for&nbsp;
+                Remote interface for the&nbsp;
                 <a href="https://transmissionbt.com/" target="_blank" rel="noreferrer">Transmission</a>
-                &nbsp;torrent daemon
+                &nbsp;and&nbsp;
+                <a href="https://www.qbittorrent.org/" target="_blank" rel="noreferrer">qBittorrent</a>
+                &nbsp;torrent daemons
             </div>
             <Separator className="my-4" />
             <div className="flex items-center gap-2">

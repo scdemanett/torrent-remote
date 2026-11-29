@@ -1,4 +1,4 @@
-// Torrent Remote - remote GUI for transmission torrent daemon
+// Torrent Remote - remote GUI for torrent daemons
 // Copyright (C) 2023  qu1ck (mail at qu1ck.org)
 // Copyright (C) 2026  Steven Demanett
 //

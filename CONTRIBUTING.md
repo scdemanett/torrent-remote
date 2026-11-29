@@ -5,8 +5,8 @@ Thanks for helping out. Bug reports, feature ideas and pull requests are all wel
 ## Reporting bugs and requesting features
 
 Open an [issue](https://github.com/scdemanett/torrent-remote/issues/new/choose) and pick the bug
-report or feature request form. For bugs, the app version, your OS and the Transmission version
-matter most. Logs help too:
+report or feature request form. For bugs, the app version, your OS and the version of
+Transmission or qBittorrent matter most. Logs help too:
 
 - Windows: `%LOCALAPPDATA%\io.github.scdemanett.torrentremote\logs`
 - macOS: `~/Library/Logs/io.github.scdemanett.torrentremote`

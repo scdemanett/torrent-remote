@@ -1,5 +1,5 @@
 # Torrent Remote
-**A Transmission remote client for Windows, macOS and Linux, and a web UI for the Transmission daemon**
+**A remote client for Transmission and qBittorrent on Windows, macOS and Linux, and a web UI for the Transmission daemon**
 
 [![Latest release](https://img.shields.io/github/v/release/scdemanett/torrent-remote?label=Release)](https://github.com/scdemanett/torrent-remote/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/scdemanett/torrent-remote/total?label=Downloads)](https://github.com/scdemanett/torrent-remote/releases)
@@ -12,10 +12,11 @@
   <img src="docs/logo/mark-on-light.svg" alt="Torrent Remote logo" width="160">
 </picture>
 
-Torrent Remote is a desktop and web GUI for remotely controlling the
-[Transmission](https://transmissionbt.com/) BitTorrent daemon. Run it as a native app on
-Windows, macOS or Linux, or let Transmission serve it in place of the built-in web interface
-by pointing `$TRANSMISSION_WEB_HOME` at the Torrent Remote web assets.
+Torrent Remote is a desktop and web GUI for remotely controlling
+[Transmission](https://transmissionbt.com/) and [qBittorrent](https://www.qbittorrent.org/).
+Run it as a native app on Windows, macOS or Linux and connect to either, with several servers
+open side by side. Or let Transmission serve it in place of the built-in web interface by
+pointing `$TRANSMISSION_WEB_HOME` at the Torrent Remote web assets.
 
 It is a fork of [TrguiNG](https://github.com/openscopeproject/TrguiNG) by qu1ck, itself a
 [tauri](https://tauri.app) rewrite of [transgui](https://github.com/transmission-remote-gui/transgui)
@@ -25,20 +26,33 @@ the backend is [rust](https://www.rust-lang.org/).
 
 Some differentiating features:
 
-* Multi tabbed interface for concurrent server connections (native app only)
+* Multi tabbed interface for concurrent server connections, Transmission and qBittorrent
+  alike (native app only)
 * Torrent creation with fast multi threaded hashing (native app only)
 * Powerful torrent filtering options
-* Latest transmission features support: labels, bandwidth groups, sequential download
+* Latest Transmission features support: labels, bandwidth groups, sequential download
+* qBittorrent categories and tags
 * Notifications and a sound when a download completes, a tray icon and in-app updates
   (native app only)
 * Light and dark themes, or follow the system setting
 
-Transmission v2.40 or later is required.
+## Supported servers
 
-The native app can also connect to [qBittorrent](https://www.qbittorrent.org/) (v4.4 or
-later) through its Web UI: pick qBittorrent as the server type and enter the address the Web
-UI is opened at. This is new and covers what the two programs have in common; bandwidth
-groups, torrent priority, the port test and the blocklist are Transmission only.
+| Server | Version | How it connects | Web interface |
+| --- | --- | --- | --- |
+| Transmission | v2.40 or later | RPC, by default `http://host:9091/transmission/rpc` | Yes |
+| qBittorrent | v4.4 or later | Web UI API, the address the Web UI is opened at, e.g. `http://host:8080` | No, native app only |
+
+To add a server, open the settings, pick its type and enter its address. For qBittorrent the
+Web UI has to be turned on in its options (Web UI, "Web User Interface (Remote control)"), and
+the user name and password are the Web UI's.
+
+Both kinds of server get the same window. Where they differ, the window shows what the server
+has:
+
+* Transmission only: bandwidth groups, torrent priority, tracker tiers, per-torrent peer
+  limits, the port test, the blocklist, and moving a torrent to data that is already in place.
+* qBittorrent only: categories. Transmission's labels are qBittorrent's tags.
 
 ## Coming from TrguiNG or transgui
 

@@ -35,10 +35,13 @@ async function onCloseRequested(app: Root, config: Config) {
     await config.save();
     await appWindow.emit("listener-pause", {});
     app.unmount();
+    // the tray icon goes on showing the server of the tab that was open
+    const shown = config.getLastOpenTab();
     const configs = config.getOpenServers().map((serverConfig) => ({
         name: serverConfig.name,
         connection: serverConfig.connection,
         interval: serverConfig.intervals.torrentsMinimized,
+        tray: serverConfig.name === shown,
     }));
     await invoke("set_poller_config", {
         configs, toast: config.values.app.toastNotifications, sound: config.values.app.toastNotificationSound,

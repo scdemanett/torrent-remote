@@ -17,7 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { QueryClient, useMutation, useQuery } from "@tanstack/react-query";
+import { focusManager, QueryClient, useMutation, useQuery } from "@tanstack/react-query";
 import type { CachedFileTree } from "cachedfiletree";
 import { ConfigContext, ServerConfigContext } from "config";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -33,7 +33,21 @@ import type {
 } from "backend/types";
 const { TAURI, appWindow, invoke, isMainWindowHidden } = await import(/* webpackChunkName: "taurishim" */"taurishim");
 
-export const queryClient = new QueryClient();
+/** How often a failed request is tried again before it counts as failed */
+const Retries = 3;
+
+export const queryClient = new QueryClient({
+    defaultOptions: {
+        queries: {
+            // A window in the tray or on the taskbar does not count as focused,
+            // and the library holds a retry back until it is: one failed
+            // request would leave the torrents as they were, or the connection
+            // shown as lost, until the window is opened. Without the retry the
+            // request fails right away and the next refresh starts a new one.
+            retry: (failureCount) => failureCount < Retries && focusManager.isFocused(),
+        },
+    },
+});
 
 const TorrentKeys = {
     all: (server: string) => [server, "torrent"] as const,

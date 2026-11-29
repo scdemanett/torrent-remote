@@ -57,6 +57,12 @@ pub struct PollerConfig {
     name: String,
     connection: Connection,
     interval: u64,
+    /// The tray icon shows the state of this server. The frontend says so for
+    /// the server of its current tab when it closes; while it runs it reports
+    /// that server itself, and the servers of the other tabs are not what the
+    /// icon is about.
+    #[serde(default)]
+    tray: bool,
 }
 
 /// What one request to a server came to
@@ -163,11 +169,13 @@ pub struct PollerHandle(pub Arc<Mutex<Poller>>);
 async fn polling_task(app: AppHandle, name: String, toast: bool, sound: bool) {
     let poller_handle: State<PollerHandle> = app.state();
     let interval;
+    let reports_to_tray;
 
     {
         let poller = poller_handle.0.lock().await;
         let config = &poller.configs.get(&name).unwrap().config;
         interval = config.interval;
+        reports_to_tray = config.tray;
     }
 
     loop {
@@ -200,9 +208,11 @@ async fn polling_task(app: AppHandle, name: String, toast: bool, sound: bool) {
             _ => false,
         };
 
-        // While the window is open the frontend owns the tray state for the
-        // server it shows; the poller only reports for a hidden window.
-        if main_window_hidden(&app) {
+        // The frontend owns the tray state while it runs, for the server it
+        // shows. Only the task that was handed that server reports here, and
+        // only until the window is back: the server of another tab would grey
+        // the icon when it fails, or call a busy server idle when it answers.
+        if reports_to_tray && main_window_hidden(&app) {
             tray::set_tray_state(
                 &app,
                 if connected { TrayState::Idle } else { TrayState::Disconnected },
@@ -751,6 +761,8 @@ mod tests {
         .unwrap();
         assert_eq!(config.connection.kind, BackendKind::Transmission);
         assert!(!config.connection.accept_invalid_certs);
+        // the server of a tab in the background
+        assert!(!config.tray);
     }
 
     #[test]
@@ -761,5 +773,14 @@ mod tests {
         .unwrap();
         assert_eq!(config.connection.kind, BackendKind::Qbittorrent);
         assert!(config.connection.accept_invalid_certs);
+    }
+
+    #[test]
+    fn reads_which_server_the_tray_icon_is_about() {
+        let config: PollerConfig = serde_json::from_str(
+            r#"{"name":"nas","interval":60,"tray":true,"connection":{"url":"http://nas:9091/transmission/rpc","username":"","password":""}}"#,
+        )
+        .unwrap();
+        assert!(config.tray);
     }
 }

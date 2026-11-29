@@ -410,7 +410,12 @@ describe("session", () => {
 
     it("has no encryption for what other servers only prefer not to use", () => {
         const { encryptionModes } = capabilitiesFromRaw("2.11.2");
-        expect(encryptionModes).toEqual(["disabled", "preferred", "required"]);
+        expect(encryptionModes).toEqual([
+            { value: "preferred", label: "Allow encryption" },
+            { value: "required", label: "Require encryption" },
+            { value: "disabled", label: "Disable encryption" },
+        ]);
+        expect(capabilitiesFromRaw("2.11.2").sharedQueueSwitch).toBe(true);
         expect(settingsFromRaw("v5.0.2", "2.11.2", preferences({ encryption: 2 }), {}).encryption).toBe("disabled");
         expect(sessionChangesToRaw({ encryption: "disabled" }, preferences())).toEqual({ encryption: 2 });
         expect(sessionChangesToRaw({ encryption: "preferred" }, preferences())).toEqual({ encryption: 0 });

@@ -302,6 +302,12 @@ export interface AddTorrentResult {
  */
 export type Encryption = "required" | "preferred" | "tolerated" | "disabled";
 
+/** A choice for encryption under the name the server's own interface gives it */
+export interface EncryptionMode {
+    value: Encryption,
+    label: string,
+}
+
 /** The part of the server's state that is polled along with the torrent list */
 export interface SessionState {
     /** Shown in the status bar, e.g. "4.0.6 (38c164933e)" */
@@ -420,7 +426,9 @@ export interface Capabilities {
     honorsSessionLimits: boolean,
     seedIdleLimit: boolean,
     /** The choices the server has for encrypting peer connections, in the order they are offered */
-    encryptionModes: readonly Encryption[],
+    encryptionModes: readonly EncryptionMode[],
+    /** One switch turns the queue on for downloading and seeding alike, each still has its own size */
+    sharedQueueSwitch: boolean,
     /** "Move" can also just point the torrent at data that is already there */
     moveWithoutData: boolean,
     portTest: boolean,

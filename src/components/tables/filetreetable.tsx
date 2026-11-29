@@ -75,8 +75,23 @@ const AllFields: readonly TableField[] = [
     { name: "priority", label: "Priority", component: PriorityField },
 ] as const;
 
+/** How the menu of the files asks the name field of a row to start renaming */
+const renameRequests = new EventTarget();
+
 function NameField(props: TableFieldProps) {
     const { entry, fileTree } = props;
+
+    const [renameRequest, setRenameRequest] = useState(0);
+    useEffect(() => {
+        if (props.treeName !== "filetree") return;
+        const listener = (e: Event) => {
+            if ((e as CustomEvent<string>).detail === props.entry.fullpath) setRenameRequest((n) => n + 1);
+        };
+        renameRequests.addEventListener("rename", listener);
+        return () => {
+            renameRequests.removeEventListener("rename", listener);
+        };
+    }, [props.treeName, props.entry.fullpath]);
     const isDir = entry.subrows.length > 0;
 
     const onToggleExpand = useCallback((e: React.MouseEvent) => {
@@ -123,6 +138,7 @@ function NameField(props: TableFieldProps) {
             onArrowLeftRight={onArrowLeftRight}
             extensionLength={extensionLength}
             onUpdate={(props.treeName === "filetree" && renamePaths) ? updatePath : undefined}
+            renameRequest={renameRequest}
         >
             <div style={{ width: `${props.entry.level * 1.6}rem`, flexShrink: 0 }} />
             <div className="mx-auto flex w-[1.4rem] shrink-0 items-center justify-center">
@@ -475,6 +491,15 @@ function FiletreeContextMenu(props: {
         onEntryOpen(rowPath, reveal);
     }, [onEntryOpen, props.fileTree, props.currentRow]);
 
+    const { renamePaths } = useCapabilities();
+    const onRename = useCallback(() => {
+        const path = props.currentRow;
+        // once the menu is gone, it would take the focus from the name being typed
+        setTimeout(() => {
+            renameRequests.dispatchEvent(new CustomEvent("rename", { detail: path }));
+        }, 0);
+    }, [props.currentRow]);
+
     const { mutate } = useMutateTorrent();
 
     const setPriority = useCallback((priority: Priority) => {
@@ -552,6 +577,17 @@ function FiletreeContextMenu(props: {
                     disabled={props.currentRow === ""}
                 >
                     Open folder
+                </MenuItem>
+                <MenuDivider />
+            </>}
+            {renamePaths && <>
+                <MenuItem
+                    onClick={onRename}
+                    leftSection={<Icon.InputCursorText size="1.1rem" />}
+                    rightSection={<span className="text-muted-foreground">F2</span>}
+                    disabled={props.currentRow === ""}
+                >
+                    Rename
                 </MenuItem>
                 <MenuDivider />
             </>}

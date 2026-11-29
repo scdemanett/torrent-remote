@@ -100,6 +100,7 @@ export const NoCapabilities: Capabilities = {
     honorsSessionLimits: false,
     seedIdleLimit: false,
     encryptionModes: [],
+    sharedQueueSwitch: false,
     moveWithoutData: false,
     portTest: false,
     blocklist: false,

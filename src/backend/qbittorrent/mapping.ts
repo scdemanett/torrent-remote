@@ -582,7 +582,13 @@ export function capabilitiesFromRaw(apiVersion: string): Capabilities {
         honorsSessionLimits: false,
         // the inactive seeding time limit came with qBittorrent 4.6
         seedIdleLimit: versionAtLeast(apiVersion, "2.9.2"),
-        encryptionModes: ["disabled", "preferred", "required"],
+        // named and ordered as in the server's own options
+        encryptionModes: [
+            { value: "preferred", label: "Allow encryption" },
+            { value: "required", label: "Require encryption" },
+            { value: "disabled", label: "Disable encryption" },
+        ],
+        sharedQueueSwitch: true,
         moveWithoutData: false,
         portTest: false,
         blocklist: false,

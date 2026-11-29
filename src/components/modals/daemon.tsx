@@ -670,15 +670,30 @@ function BandwidthPanel({ form, session }: { form: Form, session: SessionSetting
 }
 
 function QueuePanel({ form, session }: { form: Form, session: SessionSettings }) {
+    // Where one switch turns both queues on, it gets one box: two that
+    // follow each other after saving look like the change did not take.
+    const { sharedQueueSwitch } = useCapabilities();
+    const seedQueueEnabled = sharedQueueSwitch ? session.downloadQueueEnabled : session.seedQueueEnabled;
     return (
         <Grid>
-            <Setting name="downloadQueueEnabled">
-                <div className="col-span-8">
+            <Setting name="downloadQueueEnabled" when={sharedQueueSwitch}>
+                <div className="col-span-12">
                     <RhfCheckbox
                         control={form.control}
                         name="session.downloadQueueEnabled"
-                        label="Download queue size"
+                        label="Torrent queueing"
                     />
+                </div>
+            </Setting>
+            <Setting name="downloadQueueEnabled">
+                <div className="col-span-8">
+                    {sharedQueueSwitch
+                        ? "Download queue size"
+                        : <RhfCheckbox
+                            control={form.control}
+                            name="session.downloadQueueEnabled"
+                            label="Download queue size"
+                        />}
                 </div>
                 <div className="col-span-2">
                     <RhfNumber
@@ -692,18 +707,20 @@ function QueuePanel({ form, session }: { form: Form, session: SessionSettings })
             </Setting>
             <Setting name="seedQueueEnabled">
                 <div className="col-span-8">
-                    <RhfCheckbox
-                        control={form.control}
-                        name="session.seedQueueEnabled"
-                        label="Seed queue size"
-                    />
+                    {sharedQueueSwitch
+                        ? "Seed queue size"
+                        : <RhfCheckbox
+                            control={form.control}
+                            name="session.seedQueueEnabled"
+                            label="Seed queue size"
+                        />}
                 </div>
                 <div className="col-span-2">
                     <RhfNumber
                         control={form.control}
                         name="session.seedQueueSize"
                         min={0}
-                        disabled={!session.seedQueueEnabled}
+                        disabled={!seedQueueEnabled}
                     />
                 </div>
                 <div className="col-span-2"></div>

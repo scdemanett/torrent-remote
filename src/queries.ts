@@ -258,8 +258,12 @@ export interface TorrentPathMutationVariables {
     name: string,
 }
 
-/** How long a server is given to finish renaming before the torrent is fetched again, ms */
-const RenameSettleTime = 1500;
+/**
+ * How long a server is given to act on a request before the torrents are
+ * fetched once more, ms. A server may answer before it is done: one that was
+ * told to stop a torrent can go on reporting it as running for a moment.
+ */
+const SettleTime = 1500;
 
 export function useMutateTorrentPath() {
     const serverConfig = useContext(ServerConfigContext);
@@ -280,7 +284,7 @@ export function useMutateTorrentPath() {
                 // for the next regular update.
                 setTimeout(() => {
                     void queryClient.invalidateQueries({ queryKey: TorrentKeys.all(serverConfig.name) });
-                }, RenameSettleTime);
+                }, SettleTime);
             }
         },
     });
@@ -293,6 +297,10 @@ function useInvalidatingTorrentAction<ActionParams>(mutationFn: (params: ActionP
         mutationFn,
         onSuccess: () => {
             void queryClient.invalidateQueries({ queryKey: TorrentKeys.all(serverConfig.name) });
+            // and once more for what the server had not got round to yet
+            setTimeout(() => {
+                void queryClient.invalidateQueries({ queryKey: TorrentKeys.all(serverConfig.name) });
+            }, SettleTime);
         },
     }).mutate;
 }
@@ -379,6 +387,15 @@ export function useSession(enabled: boolean) {
             return await backend.getSession();
         }, [backend]),
     });
+}
+
+/** Asks for the session again now instead of when its turn comes */
+export function useRefreshSession() {
+    const serverConfig = useContext(ServerConfigContext);
+
+    return useCallback(() => {
+        void queryClient.invalidateQueries({ queryKey: [...SessionKeys.all(serverConfig.name), "state"] });
+    }, [serverConfig.name]);
 }
 
 export function useSessionFull(enabled: boolean) {

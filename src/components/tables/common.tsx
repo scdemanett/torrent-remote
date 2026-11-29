@@ -701,6 +701,8 @@ interface EditableNameFieldProps extends React.PropsWithChildren {
     onUpdate?: (newName: string, onStart: () => void, onEnd: () => void) => void,
     onArrowLeftRight?: (key: string) => void,
     extensionLength?: number,
+    /** Counts the requests to start renaming that came from elsewhere, e.g. a menu */
+    renameRequest?: number,
 }
 
 export function EditableNameField(props: EditableNameFieldProps) {
@@ -715,6 +717,15 @@ export function EditableNameField(props: EditableNameFieldProps) {
         setRenaming(true);
         setNewName(props.currentName.split("/").pop() ?? "");
     }, [props.currentName]);
+
+    const canRename = props.onUpdate !== undefined;
+    const handledRenameRequest = useRef(props.renameRequest ?? 0);
+    useEffect(() => {
+        const request = props.renameRequest ?? 0;
+        if (request === handledRenameRequest.current) return;
+        handledRenameRequest.current = request;
+        if (canRename) renameHandler();
+    }, [props.renameRequest, canRename, renameHandler]);
 
     const ref = useRef<HTMLDivElement>(null);
     const innerRef = useRef<HTMLDivElement>(null);

@@ -33,7 +33,7 @@ import { applyServerFilterAction } from "./filtersections";
 import { Statusbar } from "./statusbar";
 import { TorrentTable, useInitialTorrentRequiredFields } from "./tables/torrenttable";
 import { MemoizedToolbar } from "./toolbar";
-import { useSession, useTorrentList } from "queries";
+import { useRefreshSession, useSession, useTorrentList } from "queries";
 import type { ModalCallbacks } from "./modals/servermodals";
 import { MemoizedServerModals } from "./modals/servermodals";
 import { useAppHotkeys, useHotkeysContext } from "hotkeys";
@@ -184,6 +184,18 @@ export function Server({ hostname, tabsRef, toolbarExtra, toggleTabStrip }: Serv
         error: sessionError,
     } = useSession(updates);
     const { data: torrents, isError: torrentsIsError } = useTorrentList(updates, tableRequiredFields);
+
+    // The session is asked for now and then, the torrents every few seconds.
+    // When they start or stop failing the server went away or came back, and
+    // asking for the session shows which, instead of a window that goes on
+    // waiting for up to a minute.
+    const refreshSession = useRefreshSession();
+    const torrentsFailed = useRef(torrentsIsError);
+    useEffect(() => {
+        if (torrentsFailed.current === torrentsIsError) return;
+        torrentsFailed.current = torrentsIsError;
+        refreshSession();
+    }, [torrentsIsError, refreshSession]);
 
     const [currentTorrent, setCurrentTorrentInt] = useState<TorrentId>();
     const setCurrentTorrent = useCallback(

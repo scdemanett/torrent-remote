@@ -224,6 +224,8 @@ export interface LocationData {
     removePath: (dir: string) => void,
     browseHandler: () => void,
     inputLabel?: string,
+    /** shown while no folder is given */
+    placeholder?: string,
     disabled?: boolean,
     focusPath?: boolean,
 }
@@ -291,6 +293,7 @@ export function TorrentLocation(props: LocationData) {
             <TextInput
                 value={props.path}
                 label={props.inputLabel}
+                placeholder={props.placeholder}
                 disabled={props.disabled}
                 onChange={(e) => { props.setPath(e.currentTarget.value); }}
                 wrapperClassName="flex-grow"

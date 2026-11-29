@@ -534,7 +534,12 @@ export function capabilitiesFromRaw(session: Raw): Capabilities {
         peerLimitPerTorrent: true,
         honorsSessionLimits: true,
         seedIdleLimit: true,
-        encryptionModes: ["tolerated", "preferred", "required"],
+        encryptionModes: [
+            { value: "tolerated", label: "tolerated" },
+            { value: "preferred", label: "preferred" },
+            { value: "required", label: "required" },
+        ],
+        sharedQueueSwitch: false,
         moveWithoutData: true,
         portTest: true,
         blocklist: true,

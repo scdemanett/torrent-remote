@@ -66,7 +66,12 @@ function AddCommon(props: AddCommonProps) {
     const priorityColor = PriorityColors.get(props.priority);
 
     return <>
-        <TorrentLocation {...props.location} inputLabel="Download directory" disabled={props.disabled} />
+        <TorrentLocation
+            {...props.location}
+            inputLabel="Download directory"
+            placeholder="The server's default folder"
+            disabled={props.disabled}
+        />
         {capabilities.categories
             && <CategoryInput
                 category={props.category}

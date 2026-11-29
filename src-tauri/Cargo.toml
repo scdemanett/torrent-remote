@@ -41,8 +41,10 @@ tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 log = "0.4"
 dirs = "7.0.0"
-# native-tls so the OS certificate store is used, like the background poller's reqwest client
-tauri-plugin-http = { version = "2", default-features = false, features = ["charset", "cookies", "http2", "macos-system-configuration", "native-tls", "gzip", "deflate", "socks", "dangerous-settings"] }
+# native-tls so the OS certificate store is used, like the background poller's reqwest client.
+# unsafe-headers lets a request say which origin it comes from: qBittorrent refuses
+# any that is not its own address, and the plugin would send the web view's.
+tauri-plugin-http = { version = "2", default-features = false, features = ["charset", "cookies", "http2", "macos-system-configuration", "native-tls", "gzip", "deflate", "socks", "dangerous-settings", "unsafe-headers"] }
 
 [dependencies.reqwest]
 version = "0.12"

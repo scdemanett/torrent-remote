@@ -23,17 +23,16 @@ import clsx from "clsx";
 import React, { forwardRef, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import * as Icon from "react-bootstrap-icons";
 import PriorityIcon from "svg/icons/priority.svg";
-import type { PriorityNumberType } from "rpc/transmission";
-import { BandwidthPriority } from "rpc/transmission";
-import { useTorrentAction, useMutateSession, useMutateTorrent } from "queries";
+import type { Priority, TorrentAction } from "backend/types";
+import { Priorities } from "backend/types";
+import { useTorrentAction, useMutateSession, useMutateTorrent, useSession } from "queries";
 import { notifications } from "notifications";
-import type { TorrentActionMethodsType } from "rpc/client";
 import type { ModalCallbacks } from "./modals/servermodals";
 import type { HotkeyHandlers } from "hotkeys";
 import { useHotkeysContext } from "hotkeys";
 import { useHotkeys } from "hooks";
 import { modKeyString } from "trutil";
-import { useServerSelectedTorrents } from "rpc/torrent";
+import { useCapabilities, useLabelNames, useServerSelectedTorrents } from "backend/context";
 import { ConfigContext } from "config";
 import { Palette } from "palette";
 import { useComputedColorScheme } from "./theme";
@@ -68,7 +67,10 @@ export const ToolbarButton = forwardRef<HTMLButtonElement, ToolbarButtonProps>(f
 });
 
 interface ToolbarProps {
-    setSearchTerms: (terms: string[]) => void,
+    /** changes when the search box is to show another text, that of another server tab */
+    searchKey: string,
+    searchText: string,
+    setSearchText: (text: string) => void,
     modals: React.RefObject<ModalCallbacks | null>,
     altSpeedMode: boolean,
     extra?: React.ReactNode,
@@ -86,6 +88,7 @@ function useButtonHandlers(
     const serverSelected = useServerSelectedTorrents();
     const actionMutate = useTorrentAction();
     const { mutate: mutateTorrent } = useMutateTorrent();
+    const { torrentPriority } = useCapabilities();
 
     const handlers = useMemo(() => {
         const checkSelected = (action?: () => void) => {
@@ -93,15 +96,15 @@ function useButtonHandlers(
                 if (serverSelected.size > 0) action?.();
             };
         };
-        const action = (method: TorrentActionMethodsType) => () => {
+        const action = (action: TorrentAction) => () => {
             actionMutate(
                 {
-                    method,
+                    action,
                     torrentIds: Array.from(serverSelected),
                 },
                 {
                     onError: (e) => {
-                        console.error("Error running torrent update method", method, e);
+                        console.error("Error running torrent action", action, e);
                         notifications.show({
                             message: "Error updating torrent",
                             color: "red",
@@ -110,11 +113,12 @@ function useButtonHandlers(
                 },
             );
         };
-        const priority = (bandwidthPriority: PriorityNumberType) => () => {
+        const priority = (priority: Priority) => () => {
+            if (!torrentPriority) return;
             mutateTorrent(
                 {
                     torrentIds: Array.from(serverSelected),
-                    fields: { bandwidthPriority },
+                    changes: { priority },
                 },
                 {
                     onSuccess: () => {
@@ -135,26 +139,26 @@ function useButtonHandlers(
         };
 
         return {
-            start: checkSelected(action("torrent-start")),
-            pause: checkSelected(action("torrent-stop")),
+            start: checkSelected(action("start")),
+            pause: checkSelected(action("stop")),
             remove: checkSelected(props.modals.current?.remove),
-            queueDown: checkSelected(action("queue-move-down")),
-            queueUp: checkSelected(action("queue-move-up")),
+            queueDown: checkSelected(action("queueDown")),
+            queueUp: checkSelected(action("queueUp")),
             move: checkSelected(props.modals.current?.move),
             setLabels: checkSelected(props.modals.current?.setLabels),
-            setPriorityHigh: checkSelected(priority(BandwidthPriority.high)),
-            setPriorityNormal: checkSelected(priority(BandwidthPriority.normal)),
-            setPriorityLow: checkSelected(priority(BandwidthPriority.low)),
+            setPriorityHigh: checkSelected(priority(Priorities.high)),
+            setPriorityNormal: checkSelected(priority(Priorities.normal)),
+            setPriorityLow: checkSelected(priority(Priorities.low)),
             daemonSettings: () => { props.modals.current?.daemonSettings(); },
         };
-    }, [actionMutate, mutateTorrent, props.modals, serverSelected]);
+    }, [actionMutate, mutateTorrent, props.modals, serverSelected, torrentPriority]);
 
     const sessionMutation = useMutateSession();
 
     const toggleAltSpeedMode = useCallback(() => {
-        sessionMutation.mutate({ "alt-speed-enabled": altSpeedMode !== true }, {
+        sessionMutation.mutate({ altSpeedEnabled: altSpeedMode !== true }, {
             onError: (_, session) => {
-                setAltSpeedMode(session["alt-speed-enabled"] !== true);
+                setAltSpeedMode(session.altSpeedEnabled !== true);
             },
         });
         setAltSpeedMode(altSpeedMode !== true);
@@ -180,9 +184,10 @@ function useButtonHandlers(
 function Toolbar(props: ToolbarProps) {
     const config = useContext(ConfigContext);
 
-    const debouncedSetSearchTerms = useMemo(
-        () => debounce(props.setSearchTerms, 500, { trailing: true, leading: false }),
-        [props.setSearchTerms]);
+    const { setSearchText } = props;
+    const debouncedSetSearchText = useMemo(
+        () => debounce(setSearchText, 500, { trailing: true, leading: false }),
+        [setSearchText]);
 
     const [altSpeedMode, setAltSpeedMode] = useState<boolean>();
 
@@ -191,23 +196,35 @@ function Toolbar(props: ToolbarProps) {
     }, [props.altSpeedMode]);
 
     const onSearchInput = useCallback((e: React.FormEvent<HTMLInputElement>) => {
-        debouncedSetSearchTerms(
-            e.currentTarget.value
-                .split(" ")
-                .map((s) => s.trim().toLowerCase())
-                .filter((s) => s !== ""));
-    }, [debouncedSetSearchTerms]);
+        debouncedSetSearchText(e.currentTarget.value);
+    }, [debouncedSetSearchText]);
 
-    const [searchPlaceholder, setSearchPlaceholder] = useState<string>(`search (${modKeyString()} + f)`);
+    const [searchFocused, setSearchFocused] = useState(false);
+    const searchPlaceholder = searchFocused
+        ? "search by name or path:somepath or label:somelabel"
+        : `search (${modKeyString()} + f)`;
 
     const searchRef = useRef<HTMLInputElement>(null);
 
     const onSearchClear = useCallback(() => {
         if (searchRef.current != null) searchRef.current.value = "";
-        props.setSearchTerms([]);
-    }, [props]);
+        debouncedSetSearchText.cancel();
+        setSearchText("");
+    }, [debouncedSetSearchText, setSearchText]);
+
+    // The box keeps what is typed to itself and reports it after a pause, so
+    // it is only given a text when it is to show another one: that of the
+    // server tab switched to.
+    const shownSearchText = useRef(props.searchText);
+    shownSearchText.current = props.searchText;
+    useEffect(() => {
+        if (searchRef.current != null) searchRef.current.value = shownSearchText.current;
+    }, [props.searchKey]);
 
     const handlers = useButtonHandlers(props, altSpeedMode, setAltSpeedMode);
+    const { torrentPriority } = useCapabilities();
+    const labelNames = useLabelNames();
+    const queueing = useSession(false).data?.queueing ?? true;
 
     const hk = useHotkeysContext();
 
@@ -291,7 +308,7 @@ function Toolbar(props: ToolbarProps) {
                 </ToolbarButton>
             </div>
 
-            <div className={classes.toolbarGroup}>
+            {queueing && <div className={classes.toolbarGroup}>
                 <ToolbarButton
                     title="Move up in queue"
                     onClick={handlers.queueUp}
@@ -304,7 +321,7 @@ function Toolbar(props: ToolbarProps) {
                 >
                     <Icon.ArrowDownCircleFill size="1.5rem" color={Palette.green[8]} />
                 </ToolbarButton>
-            </div>
+            </div>}
 
             <div className={classes.toolbarGroup}>
                 <ToolbarButton
@@ -314,41 +331,42 @@ function Toolbar(props: ToolbarProps) {
                     <Icon.FolderFill size="1.5rem" color={Palette.yellow[4]} stroke={Palette.yellow[5]} />
                 </ToolbarButton>
                 <ToolbarButton
-                    title="Set labels (F7)"
+                    title={`Set ${labelNames.many} (F7)`}
                     onClick={handlers.setLabels}
                 >
                     <Icon.TagsFill size="1.5rem" color={Palette.blue[6]} />
                 </ToolbarButton>
 
-                <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                        <ToolbarButton title="Set priority">
-                            <PriorityIcon
-                                width="1.5rem"
-                                height="1.5rem"
-                                fill={colorScheme === "light" ? Palette.yellow[6] : Palette.yellow[4]}
-                            />
-                        </ToolbarButton>
-                    </DropdownMenuTrigger>
+                {torrentPriority
+                    && <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                            <ToolbarButton title="Set priority">
+                                <PriorityIcon
+                                    width="1.5rem"
+                                    height="1.5rem"
+                                    fill={colorScheme === "light" ? Palette.yellow[6] : Palette.yellow[4]}
+                                />
+                            </ToolbarButton>
+                        </DropdownMenuTrigger>
 
-                    <DropdownMenuContent className="w-40" align="start">
-                        <DropdownMenuItem onClick={handlers.setPriorityHigh}>
-                            <Icon.CircleFill color={Palette.orange[7]} />
-                            High
-                            <DropdownMenuShortcut><Kbd>{`${modKeyString()} H`}</Kbd></DropdownMenuShortcut>
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onClick={handlers.setPriorityNormal}>
-                            <Icon.CircleFill color={Palette.teal[9]} />
-                            Normal
-                            <DropdownMenuShortcut><Kbd>{`${modKeyString()} N`}</Kbd></DropdownMenuShortcut>
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onClick={handlers.setPriorityLow}>
-                            <Icon.CircleFill color={Palette.yellow[6]} />
-                            Low
-                            <DropdownMenuShortcut><Kbd>{`${modKeyString()} L`}</Kbd></DropdownMenuShortcut>
-                        </DropdownMenuItem>
-                    </DropdownMenuContent>
-                </DropdownMenu>
+                        <DropdownMenuContent className="w-40" align="start">
+                            <DropdownMenuItem onClick={handlers.setPriorityHigh}>
+                                <Icon.CircleFill color={Palette.orange[7]} />
+                                High
+                                <DropdownMenuShortcut><Kbd>{`${modKeyString()} H`}</Kbd></DropdownMenuShortcut>
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={handlers.setPriorityNormal}>
+                                <Icon.CircleFill color={Palette.teal[9]} />
+                                Normal
+                                <DropdownMenuShortcut><Kbd>{`${modKeyString()} N`}</Kbd></DropdownMenuShortcut>
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={handlers.setPriorityLow}>
+                                <Icon.CircleFill color={Palette.yellow[6]} />
+                                Low
+                                <DropdownMenuShortcut><Kbd>{`${modKeyString()} L`}</Kbd></DropdownMenuShortcut>
+                            </DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>}
             </div>
 
             <ToolbarButton
@@ -375,8 +393,8 @@ function Toolbar(props: ToolbarProps) {
                     <Icon.XLg size="1rem" color={Palette.red[6]} />
                 </Button>}
                 onInput={onSearchInput}
-                onFocus={() => setSearchPlaceholder("search by name or path:somepath or label:somelabel")}
-                onBlur={() => setSearchPlaceholder(`search (${modKeyString()} + f)`)}
+                onFocus={() => { setSearchFocused(true); }}
+                onBlur={() => { setSearchFocused(false); }}
                 autoComplete="off"
                 autoCorrect="off"
                 autoCapitalize="off"

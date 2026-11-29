@@ -23,7 +23,9 @@ import { SaveCancelModal, TorrentsNames } from "./common";
 import { useForm } from "react-hook-form";
 import { useMutateTorrent, useTorrentDetails } from "queries";
 import { notifications } from "notifications";
-import { useServerRpcVersion, useServerSelectedTorrents, useServerTorrentData } from "rpc/torrent";
+import { useCapabilities, useServerSelectedTorrents, useServerTorrentData } from "backend/context";
+import type { LimitMode } from "backend/types";
+import { LimitModes } from "backend/types";
 import { RhfCheckbox, RhfNumber } from "components/formfields";
 import { CheckboxField } from "components/ui/fields";
 import { LoadingOverlay } from "components/ui/loader";
@@ -34,16 +36,21 @@ interface FormValues {
     uploadLimited?: boolean,
     uploadLimit: number,
     peerLimit: number,
-    seedRatioMode: number,
+    seedRatioMode: LimitMode,
     seedRatioLimit: number,
-    seedIdleMode: number,
+    seedIdleMode: LimitMode,
     seedIdleLimit: number,
     honorsSessionLimits: boolean,
-    sequentialDownload: boolean,
+    sequential: boolean,
+}
+
+/** The checkbox cycles through following the server's limit, an own limit and no limit */
+function nextLimitMode(mode: LimitMode): LimitMode {
+    return LimitModes[(LimitModes.indexOf(mode) + 1) % LimitModes.length];
 }
 
 export function EditTorrent(props: ModalState) {
-    const rpcVersion = useServerRpcVersion();
+    const capabilities = useCapabilities();
     const serverData = useServerTorrentData();
     const selected = useServerSelectedTorrents();
 
@@ -55,7 +62,7 @@ export function EditTorrent(props: ModalState) {
     }, [selected, serverData]);
 
     const { data: torrent, isPending } = useTorrentDetails(
-        torrentId ?? -1, torrentId !== undefined && props.opened, false, true);
+        torrentId, props.opened, false, true);
 
     const form = useForm<FormValues>();
     const values = form.watch();
@@ -68,13 +75,13 @@ export function EditTorrent(props: ModalState) {
             downloadLimit: torrent.downloadLimit,
             uploadLimited: torrent.uploadLimited,
             uploadLimit: torrent.uploadLimit,
-            peerLimit: torrent["peer-limit"],
+            peerLimit: torrent.peerLimit,
             seedRatioMode: torrent.seedRatioMode,
             seedRatioLimit: torrent.seedRatioLimit,
             seedIdleMode: torrent.seedIdleMode,
             seedIdleLimit: torrent.seedIdleLimit,
             honorsSessionLimits: torrent.honorsSessionLimits,
-            sequentialDownload: torrent.sequential_download,
+            sequential: torrent.sequential,
         });
     }, [reset, torrent]);
 
@@ -83,15 +90,22 @@ export function EditTorrent(props: ModalState) {
     const onSave = useCallback(() => {
         if (torrentId === undefined || torrent === undefined) return;
 
-        const values = form.getValues();
+        const changes = { ...form.getValues() };
+        // leave alone what the server has no setting for
+        const unsupported: Array<[boolean, Array<keyof FormValues>]> = [
+            [capabilities.sequentialDownload, ["sequential"]],
+            [capabilities.honorsSessionLimits, ["honorsSessionLimits"]],
+            [capabilities.peerLimitPerTorrent, ["peerLimit"]],
+            [capabilities.seedIdleLimit, ["seedIdleMode", "seedIdleLimit"]],
+        ];
+        for (const [supported, fields] of unsupported) {
+            if (supported) continue;
+            for (const field of fields) delete changes[field];
+        }
         mutate(
             {
                 torrentIds: [...selected],
-                fields: {
-                    ...values,
-                    "peer-limit": values.peerLimit,
-                    sequential_download: values.sequentialDownload,
-                },
+                changes,
             },
             {
                 onError: (e) => {
@@ -104,7 +118,7 @@ export function EditTorrent(props: ModalState) {
             },
         );
         props.close();
-    }, [torrentId, torrent, mutate, selected, form, props]);
+    }, [torrentId, torrent, mutate, selected, form, props, capabilities]);
 
     return <>
         {props.opened
@@ -122,18 +136,19 @@ export function EditTorrent(props: ModalState) {
                         <TorrentsNames />
                     </div>
                     <div className="col-span-8">
-                        <RhfCheckbox
-                            control={form.control}
-                            name="honorsSessionLimits"
-                            className="my-1.5"
-                            label="Honor session upload limit"
-                        />
-                    </div>
-                    <div className="col-span-4">
-                        {rpcVersion >= 18
+                        {capabilities.honorsSessionLimits
                             && <RhfCheckbox
                                 control={form.control}
-                                name="sequentialDownload"
+                                name="honorsSessionLimits"
+                                className="my-1.5"
+                                label="Honor session upload limit"
+                            />}
+                    </div>
+                    <div className="col-span-4">
+                        {capabilities.sequentialDownload
+                            && <RhfCheckbox
+                                control={form.control}
+                                name="sequential"
                                 className="my-1.5"
                                 label="Sequential download"
                             />}
@@ -166,19 +181,21 @@ export function EditTorrent(props: ModalState) {
                     <div className="col-span-2">
                         KB/s
                     </div>
-                    <div className="col-span-8">
-                        Peer limit
-                    </div>
-                    <div className="col-span-2">
-                        <RhfNumber control={form.control} name="peerLimit" min={0} />
-                    </div>
-                    <div className="col-span-2" />
+                    {capabilities.peerLimitPerTorrent && <>
+                        <div className="col-span-8">
+                            Peer limit
+                        </div>
+                        <div className="col-span-2">
+                            <RhfNumber control={form.control} name="peerLimit" min={0} />
+                        </div>
+                        <div className="col-span-2" />
+                    </>}
                     <div className="col-span-8">
                         <CheckboxField
                             label="Seed ratio"
-                            checked={values.seedRatioMode < 2}
-                            indeterminate={values.seedRatioMode === 0}
-                            onChange={() => { form.setValue("seedRatioMode", (values.seedRatioMode + 1) % 3); }}
+                            checked={values.seedRatioMode !== "unlimited"}
+                            indeterminate={values.seedRatioMode === "global"}
+                            onChange={() => { form.setValue("seedRatioMode", nextLimitMode(values.seedRatioMode)); }}
                         />
                     </div>
                     <div className="col-span-2">
@@ -189,29 +206,31 @@ export function EditTorrent(props: ModalState) {
                             step={0.05}
                             decimalScale={2}
                             fixedDecimalScale
-                            disabled={values.seedRatioMode !== 1}
+                            disabled={values.seedRatioMode !== "custom"}
                         />
                     </div>
                     <div className="col-span-2" />
-                    <div className="col-span-8">
-                        <CheckboxField
-                            label="Stop seeding when inactive for"
-                            checked={values.seedIdleMode < 2}
-                            indeterminate={values.seedIdleMode === 0}
-                            onChange={() => { form.setValue("seedIdleMode", (values.seedIdleMode + 1) % 3); }}
-                        />
-                    </div>
-                    <div className="col-span-2">
-                        <RhfNumber
-                            control={form.control}
-                            name="seedIdleLimit"
-                            min={0}
-                            disabled={values.seedIdleMode !== 1}
-                        />
-                    </div>
-                    <div className="col-span-2">
-                        minutes
-                    </div>
+                    {capabilities.seedIdleLimit && <>
+                        <div className="col-span-8">
+                            <CheckboxField
+                                label="Stop seeding when inactive for"
+                                checked={values.seedIdleMode !== "unlimited"}
+                                indeterminate={values.seedIdleMode === "global"}
+                                onChange={() => { form.setValue("seedIdleMode", nextLimitMode(values.seedIdleMode)); }}
+                            />
+                        </div>
+                        <div className="col-span-2">
+                            <RhfNumber
+                                control={form.control}
+                                name="seedIdleLimit"
+                                min={0}
+                                disabled={values.seedIdleMode !== "custom"}
+                            />
+                        </div>
+                        <div className="col-span-2">
+                            minutes
+                        </div>
+                    </>}
                 </div>
             </SaveCancelModal>}
     </>;

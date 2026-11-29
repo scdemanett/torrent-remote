@@ -20,8 +20,7 @@
 import type { Config, ServerConfig } from "config";
 import { useReducer } from "react";
 import type { ProgressBarVariant } from "./components/progressbar";
-import { Status } from "rpc/transmission";
-import type { Torrent } from "rpc/torrent";
+import type { Torrent } from "backend/types";
 import { formatDate } from "date-fns";
 
 const SIUnits = ["B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB"];
@@ -80,6 +79,13 @@ export function timestampToDateString(value: number, config: Config): string {
     } else {
         return date.toLocaleString();
     }
+}
+
+/** Where a torrent's content is on the server, "" if that is not known */
+export function torrentContentPath(torrent: Pick<Torrent, "contentPath" | "downloadDir" | "name">): string {
+    if (torrent.contentPath !== "") return torrent.contentPath;
+    if (torrent.downloadDir === "") return "";
+    return ensurePathDelimiter(torrent.downloadDir) + fileSystemSafeName(torrent.name);
 }
 
 export function ensurePathDelimiter(path: string): string {
@@ -238,20 +244,20 @@ export function torrentProgressbarStyle(torrent: Torrent, config: Config) {
 
     let variant: ProgressBarVariant = "default";
     if (config.values.interface.colorfulProgressbars) {
-        if ((torrent.error !== undefined && torrent.error > 0) || torrent.cachedError !== "") {
+        if (torrent.hasError) {
             variant = "red";
         } else {
-            if (torrent.status === Status.stopped && torrent.sizeWhenDone > 0) {
+            if (torrent.status === "stopped" && torrent.sizeWhenDone > 0) {
                 if (torrent.leftUntilDone === 0) {
                     variant = "dark-green";
                 } else {
                     variant = "yellow";
                 }
-            } else if (torrent.status === Status.seeding) {
+            } else if (torrent.status === "seeding") {
                 variant = "green";
-            } else if (torrent.status === Status.queuedToVerify
-                || torrent.status === Status.queuedToDownload
-                || torrent.status === Status.queuedToSeed) {
+            } else if (torrent.status === "queuedToVerify"
+                || torrent.status === "queuedToDownload"
+                || torrent.status === "queuedToSeed") {
                 variant = "grey";
             }
         }

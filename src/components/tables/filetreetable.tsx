@@ -22,7 +22,8 @@ import type { Row, ColumnDef, CellContext } from "@tanstack/react-table";
 import type { CachedFileTree, FileDirEntryView } from "../../cachedfiletree";
 import { isDirEntry } from "../../cachedfiletree";
 import { ConfigContext, ServerConfigContext } from "../../config";
-import { PriorityColors, PriorityStrings } from "../../rpc/transmission";
+import type { Priority } from "backend/types";
+import { Priorities, PriorityColors, PriorityStrings } from "backend/types";
 import { bytesToHumanReadableStr, fileSystemSafeName, pathMapFromServer } from "../../trutil";
 import type { ProgressBarVariant } from "../progressbar";
 import { ProgressBar } from "../progressbar";
@@ -42,7 +43,7 @@ import type { ContextMenuInfo } from "components/contextmenu";
 import { ContextMenu, MenuDivider, MenuItem, useContextMenu } from "components/contextmenu";
 import { useHotkeysContext } from "hotkeys";
 import debounce from "lodash-es/debounce";
-import { useServerRpcVersion } from "rpc/torrent";
+import { useCapabilities } from "backend/context";
 import { FileIcon } from "components/fileicon";
 import classes from "./filetreetable.module.css";
 const { TAURI, invoke } = await import(/* webpackChunkName: "taurishim" */"taurishim");
@@ -74,8 +75,23 @@ const AllFields: readonly TableField[] = [
     { name: "priority", label: "Priority", component: PriorityField },
 ] as const;
 
+/** How the menu of the files asks the name field of a row to start renaming */
+const renameRequests = new EventTarget();
+
 function NameField(props: TableFieldProps) {
     const { entry, fileTree } = props;
+
+    const [renameRequest, setRenameRequest] = useState(0);
+    useEffect(() => {
+        if (props.treeName !== "filetree") return;
+        const listener = (e: Event) => {
+            if ((e as CustomEvent<string>).detail === props.entry.fullpath) setRenameRequest((n) => n + 1);
+        };
+        renameRequests.addEventListener("rename", listener);
+        return () => {
+            renameRequests.removeEventListener("rename", listener);
+        };
+    }, [props.treeName, props.entry.fullpath]);
     const isDir = entry.subrows.length > 0;
 
     const onToggleExpand = useCallback((e: React.MouseEvent) => {
@@ -103,7 +119,7 @@ function NameField(props: TableFieldProps) {
             });
     }, [mutation, fileTree, props.entry.fullpath, props.treeName]);
 
-    const rpcVersion = useServerRpcVersion();
+    const { renamePaths } = useCapabilities();
 
     const onArrowLeftRight = useCallback((key: string) => {
         if (props.row.subRows.length === 0) return;
@@ -121,7 +137,8 @@ function NameField(props: TableFieldProps) {
             currentName={props.entry.name}
             onArrowLeftRight={onArrowLeftRight}
             extensionLength={extensionLength}
-            onUpdate={(props.treeName === "filetree" && rpcVersion >= 15) ? updatePath : undefined}
+            onUpdate={(props.treeName === "filetree" && renamePaths) ? updatePath : undefined}
+            renameRequest={renameRequest}
         >
             <div style={{ width: `${props.entry.level * 1.6}rem`, flexShrink: 0 }} />
             <div className="mx-auto flex w-[1.4rem] shrink-0 items-center justify-center">
@@ -474,9 +491,18 @@ function FiletreeContextMenu(props: {
         onEntryOpen(rowPath, reveal);
     }, [onEntryOpen, props.fileTree, props.currentRow]);
 
+    const { renamePaths } = useCapabilities();
+    const onRename = useCallback(() => {
+        const path = props.currentRow;
+        // once the menu is gone, it would take the focus from the name being typed
+        setTimeout(() => {
+            renameRequests.dispatchEvent(new CustomEvent("rename", { detail: path }));
+        }, 0);
+    }, [props.currentRow]);
+
     const { mutate } = useMutateTorrent();
 
-    const setPriority = useCallback((priority: "priority-high" | "priority-normal" | "priority-low") => {
+    const setPriority = useCallback((priority: Priority) => {
         const fileIds = Array.from(props.selected
             .map((path) => props.fileTree.getChildFilesIndexes(path))
             .reduce((set, curIds) => {
@@ -487,8 +513,8 @@ function FiletreeContextMenu(props: {
         mutate(
             {
                 torrentIds: [props.fileTree.torrentId],
-                fields: {
-                    [priority]: fileIds,
+                changes: {
+                    filePriority: { indexes: fileIds, priority },
                 },
             },
             {
@@ -513,8 +539,8 @@ function FiletreeContextMenu(props: {
         mutate(
             {
                 torrentIds: [props.fileTree.torrentId],
-                fields: {
-                    [wanted ? "files-wanted" : "files-unwanted"]: fileIds,
+                changes: {
+                    [wanted ? "filesWanted" : "filesUnwanted"]: fileIds,
                 },
             },
             {
@@ -554,22 +580,33 @@ function FiletreeContextMenu(props: {
                 </MenuItem>
                 <MenuDivider />
             </>}
+            {renamePaths && <>
+                <MenuItem
+                    onClick={onRename}
+                    leftSection={<Icon.InputCursorText size="1.1rem" />}
+                    rightSection={<span className="text-muted-foreground">F2</span>}
+                    disabled={props.currentRow === ""}
+                >
+                    Rename
+                </MenuItem>
+                <MenuDivider />
+            </>}
             <MenuItem
-                onClick={() => { setPriority("priority-high"); }}
+                onClick={() => { setPriority(Priorities.high); }}
                 leftSection={<Icon.CircleFill color="tomato" size="1.1rem" />}
                 disabled={props.selected.length === 0}
             >
                 High priority
             </MenuItem>
             <MenuItem
-                onClick={() => { setPriority("priority-normal"); }}
+                onClick={() => { setPriority(Priorities.normal); }}
                 leftSection={<Icon.CircleFill color="seagreen" size="1.1rem" />}
                 disabled={props.selected.length === 0}
             >
                 Normal priority
             </MenuItem>
             <MenuItem
-                onClick={() => { setPriority("priority-low"); }}
+                onClick={() => { setPriority(Priorities.low); }}
                 leftSection={<Icon.CircleFill color="gold" size="1.1rem" />}
                 disabled={props.selected.length === 0}
             >

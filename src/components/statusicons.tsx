@@ -19,7 +19,7 @@
 
 import React from "react";
 import * as Icon from "react-bootstrap-icons";
-import { Status } from "rpc/transmission";
+import type { TorrentStatus } from "backend/types";
 import { Palette } from "palette";
 import ActiveIcon from "svg/icons/active.svg";
 import PausedIcon from "svg/icons/paused.svg";
@@ -76,12 +76,12 @@ export function CompletedStopped() {
     return <Icon.CheckSquareFill size="1rem" fill={Palette.green[9]} />;
 }
 
-export const StatusIconMap: Record<number, React.FC> = {
-    [Status.stopped]: Stopped,
-    [Status.queuedToVerify]: Waiting,
-    [Status.queuedToDownload]: Waiting,
-    [Status.queuedToSeed]: Waiting,
-    [Status.verifying]: Waiting,
-    [Status.downloading]: Downloading,
-    [Status.seeding]: Completed,
+export const StatusIconMap: Record<TorrentStatus, React.FC> = {
+    stopped: Stopped,
+    queuedToVerify: Waiting,
+    queuedToDownload: Waiting,
+    queuedToSeed: Waiting,
+    verifying: Waiting,
+    downloading: Downloading,
+    seeding: Completed,
 } as const;

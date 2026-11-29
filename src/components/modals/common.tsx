@@ -19,10 +19,11 @@
 
 import classes from "./common.module.css";
 import { ConfigContext, ServerConfigContext } from "config";
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { pathMapFromServer, pathMapToServer } from "trutil";
 import * as Icon from "react-bootstrap-icons";
-import { useServerSelectedTorrents, useServerTorrentData } from "rpc/torrent";
+import { useServerSelectedTorrents, useServerTorrentData } from "backend/context";
+import type { TorrentId } from "backend/types";
 import { useHotkeysContext } from "hotkeys";
 import { cn } from "lib/utils";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "components/ui/dialog";
@@ -30,6 +31,7 @@ import { Button } from "components/ui/button";
 import { Loader } from "components/ui/loader";
 import { Separator } from "components/ui/separator";
 import { TextInput } from "components/ui/fields";
+import { useCategories } from "queries";
 import { TagsInput } from "components/ui/tags-input";
 import {
     DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -193,7 +195,7 @@ export function LimitedNamesList({ names, limit }: { names: string[], limit?: nu
     </>;
 }
 
-export function TorrentsNames(props: { torrentIds?: number[] }) {
+export function TorrentsNames(props: { torrentIds?: TorrentId[] }) {
     const serverData = useServerTorrentData();
     const serverSelected = useServerSelectedTorrents();
     const { torrentIds } = props;
@@ -222,6 +224,8 @@ export interface LocationData {
     removePath: (dir: string) => void,
     browseHandler: () => void,
     inputLabel?: string,
+    /** shown while no folder is given */
+    placeholder?: string,
     disabled?: boolean,
     focusPath?: boolean,
 }
@@ -289,6 +293,7 @@ export function TorrentLocation(props: LocationData) {
             <TextInput
                 value={props.path}
                 label={props.inputLabel}
+                placeholder={props.placeholder}
                 disabled={props.disabled}
                 onChange={(e) => { props.setPath(e.currentTarget.value); }}
                 wrapperClassName="flex-grow"
@@ -360,13 +365,58 @@ interface TorrentLabelsProps {
     initiallyOpened?: boolean,
 }
 
+interface CategoryInputProps {
+    category: string,
+    setCategory: (category: string) => void,
+    inputLabel?: string,
+    disabled?: boolean,
+    /** fetch the server's categories, false while the dialog is closed */
+    enabled: boolean,
+    autoFocus?: boolean,
+}
+
+/** A text field that suggests the categories that exist; any other name makes a new one */
+export function CategoryInput(props: CategoryInputProps) {
+    const serverData = useServerTorrentData();
+    const { data: serverCategories } = useCategories(props.enabled);
+    const listId = useId();
+
+    const categories = useMemo(() => {
+        const categories = new Set<string>(serverCategories ?? []);
+        for (const t of serverData.torrents) {
+            if (t.category !== "") categories.add(t.category);
+        }
+        return Array.from(categories).sort((a, b) => a.localeCompare(b));
+    }, [serverCategories, serverData.torrents]);
+
+    return <>
+        <TextInput
+            value={props.category}
+            label={props.inputLabel}
+            disabled={props.disabled}
+            onChange={(e) => { props.setCategory(e.currentTarget.value); }}
+            list={listId}
+            data-autofocus={props.autoFocus}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck="false"
+        />
+        <datalist id={listId}>
+            {categories.map((category) => <option key={category} value={category} />)}
+        </datalist>
+    </>;
+}
+
 export function TorrentLabels(props: TorrentLabelsProps) {
     const config = useContext(ConfigContext);
     const serverData = useServerTorrentData();
 
     const initialLabelset = useMemo(() => {
         const labels = new Set<string>(config.values.interface.preconfiguredLabels);
-        serverData.torrents.forEach((t) => t.labels?.forEach((l: string) => labels.add(l)));
+        for (const t of serverData.torrents) {
+            t.labels.forEach((l) => labels.add(l));
+        }
 
         return Array.from(labels).sort();
     }, [config, serverData.torrents]);

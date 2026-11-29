@@ -26,23 +26,23 @@ use crate::{
     createtorrent::{CreateCheckResult, CreationRequestsHandle, TorrentCreateInfo},
     geoip::LookupResult,
     poller::PollerConfig,
-    torrentcache::process_response,
+    torrentcache::TorrentUpdate,
     tray, PollerHandle,
 };
 
-/// Feeds a torrent-get response the frontend received to the torrent cache,
-/// which detects finished downloads and shows the notification / plays the
-/// sound. The background poller calls the same code while the window is
-/// closed.
+/// Feeds the torrent list the frontend received to the torrent cache, which
+/// detects finished downloads and shows the notification / plays the sound.
+/// After a first complete list the frontend only sends what changed.
+/// The background poller calls the same code while the window is closed.
 #[tauri::command]
 pub async fn process_torrents(
     app: tauri::AppHandle,
     url: String,
-    body: String,
+    update: TorrentUpdate,
     toast: bool,
     sound: bool,
 ) {
-    let _ = process_response(&app, body.as_bytes(), &url, toast, sound).await;
+    crate::torrentcache::process_torrents(&app, update, &url, toast, sound).await;
 }
 
 /// GeoIP lookup of peer addresses in the bundled DB-IP database.

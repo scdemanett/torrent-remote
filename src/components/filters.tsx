@@ -18,8 +18,8 @@
  */
 
 import React, { useCallback, useContext, useEffect, useMemo, useReducer, useState } from "react";
-import type { Torrent } from "../rpc/torrent";
-import { Status } from "../rpc/transmission";
+import type { Torrent } from "backend/types";
+import { useCapabilities, useLabelNames } from "backend/context";
 import * as Icon from "react-bootstrap-icons";
 import * as StatusIcons from "./statusicons";
 import type { FilterSectionName, SectionsVisibility, StatusFilterName } from "../config";
@@ -27,7 +27,11 @@ import { ConfigContext, ServerConfigContext } from "../config";
 import { bytesToHumanReadableStr, eventHasModKey } from "trutil";
 import { MenuDivider, MenuItem, MenuSpacer, MenuSub, MenuSubContent, MenuSubTrigger, useContextMenu } from "./contextmenu";
 import { LabeledSeparator } from "./ui/separator";
-import { MemoSectionsContextMenu, getSectionsMap } from "./sectionscontextmenu";
+import { MemoSectionsContextMenu } from "./sectionscontextmenu";
+import type { DropResult } from "@hello-pangea/dnd";
+import { DragDropContext, Draggable, Droppable } from "@hello-pangea/dnd";
+import type { FilterAction } from "./filtersections";
+import { moveShownSection, pinFirst, PinnedSection, sameVisibility } from "./filtersections";
 
 export interface TorrentFilter {
     id: string,
@@ -54,13 +58,13 @@ const statusFilters: StatusFilter[] = [
     },
     {
         name: "Downloading",
-        filter: (t: Torrent) => t.status === Status.downloading,
+        filter: (t: Torrent) => t.status === "downloading",
         icon: StatusIcons.Downloading,
     },
     {
         name: "Completed",
         filter: (t: Torrent) => {
-            return t.status === Status.seeding
+            return t.status === "seeding"
                 || (t.sizeWhenDone > 0 && Math.max(t.sizeWhenDone - t.haveValid, 0) === 0);
         },
         icon: StatusIcons.Completed,
@@ -75,43 +79,42 @@ const statusFilters: StatusFilter[] = [
     {
         name: "Inactive",
         filter: (t: Torrent) => {
-            return t.rateDownload === 0 && t.rateUpload === 0 && t.status !== Status.stopped;
+            return t.rateDownload === 0 && t.rateUpload === 0 && t.status !== "stopped";
         },
         icon: StatusIcons.Inactive,
     },
     {
         name: "Running",
-        filter: (t: Torrent) => t.status !== Status.stopped,
+        filter: (t: Torrent) => t.status !== "stopped",
         icon: StatusIcons.Running,
     },
     {
         name: "Stopped",
-        filter: (t: Torrent) => t.status === Status.stopped,
+        filter: (t: Torrent) => t.status === "stopped",
         icon: StatusIcons.Stopped,
     },
     {
         name: "Error",
-        filter: (t: Torrent) => (t.error !== 0 || t.cachedError !== ""),
+        filter: (t: Torrent) => t.hasError,
         icon: StatusIcons.Error,
     },
     {
         name: "Waiting",
-        filter: (t: Torrent) => [
-            Status.verifying,
-            Status.queuedToVerify,
-            Status.queuedToDownload].includes(t.status),
+        filter: (t: Torrent) => t.status === "verifying"
+            || t.status === "queuedToVerify"
+            || t.status === "queuedToDownload",
         icon: StatusIcons.Waiting,
     },
     {
         name: "Magnetizing",
-        filter: (t: Torrent) => t.status === Status.downloading && t.pieceCount === 0,
+        filter: (t: Torrent) => t.status === "downloading" && !t.hasMetadata,
         icon: StatusIcons.Magnetizing,
     },
 ];
 
-const noLabelsFilter: NamedFilter = {
-    name: "<No labels>",
-    filter: (t: Torrent) => t.labels?.length === 0,
+const noCategoryFilter: NamedFilter = {
+    name: "<No category>",
+    filter: (t: Torrent) => t.category === "",
     icon: StatusIcons.Label,
 };
 
@@ -119,10 +122,7 @@ export const DefaultFilter = statusFilters[0].filter;
 
 interface WithCurrentFilters {
     currentFilters: TorrentFilter[],
-    setCurrentFilters: React.Dispatch<{
-        verb: "set" | "toggle",
-        filter: TorrentFilter,
-    }>,
+    setCurrentFilters: React.Dispatch<FilterAction<TorrentFilter>>,
 }
 
 interface FiltersProps extends WithCurrentFilters {
@@ -218,13 +218,25 @@ const LabelFilterRow = React.memo(function LabelFilterRow(props: Omit<FilterRowP
     />;
 });
 
+const CategoryFilterRow = React.memo(function CategoryFilterRow(props: Omit<FilterRowProps, "filter" | "id"> & { category: string }) {
+    return <FilterRow
+        {...props}
+        id={`category-${props.category}`}
+        filter={{
+            name: props.category,
+            filter: (t: Torrent) => t.category === props.category,
+            icon: StatusIcons.Label,
+        }}
+    />;
+});
+
 const TrackerFilterRow = React.memo(function TrackerFilterRow(props: Omit<FilterRowProps, "filter" | "id"> & { tracker: string }) {
     return <FilterRow
         {...props}
         id={`tracker-${props.tracker}`}
         filter={{
             name: props.tracker,
-            filter: (t: Torrent) => t.cachedMainTracker === props.tracker,
+            filter: (t: Torrent) => t.mainTracker === props.tracker,
             icon: StatusIcons.Tracker,
         }}
     />;
@@ -443,34 +455,74 @@ export const Filters = React.memo(function Filters({ torrents, currentFilters, s
         return flattenTree(tree);
     }, [pathsAndSizes, serverConfig.expandedDirFilters, config.values.interface.compactDirectories]);
 
-    const [labels, trackers] = useMemo(() => {
+    const capabilities = useCapabilities();
+    const labelNames = useLabelNames();
+    const noLabelsFilter = useMemo<NamedFilter>(() => ({
+        name: `<No ${labelNames.many}>`,
+        filter: (t: Torrent) => t.labels.length === 0,
+        icon: StatusIcons.Label,
+    }), [labelNames]);
+
+    const [labels, trackers, categories] = useMemo(() => {
         const labels: Record<string, { count: number, size: number }> = {};
         const trackers: Record<string, { count: number, size: number }> = {};
+        const categories: Record<string, { count: number, size: number }> = {};
         config.values.interface.preconfiguredLabels.forEach((label) => {
             labels[label] = { count: 0, size: 0 };
         });
 
-        torrents.forEach((t) => t.labels?.forEach((l: string) => {
+        torrents.forEach((t) => t.labels.forEach((l) => {
             if (!(l in labels)) labels[l] = { count: 0, size: 0 };
             labels[l].count += 1;
             labels[l].size += t.sizeWhenDone;
         }));
 
         torrents.forEach((t) => {
-            if (!(t.cachedMainTracker in trackers)) trackers[t.cachedMainTracker] = { count: 0, size: 0 };
-            trackers[t.cachedMainTracker].count += 1;
-            trackers[t.cachedMainTracker].size += t.sizeWhenDone;
+            if (!(t.mainTracker in trackers)) trackers[t.mainTracker] = { count: 0, size: 0 };
+            trackers[t.mainTracker].count += 1;
+            trackers[t.mainTracker].size += t.sizeWhenDone;
         });
 
-        return [labels, trackers];
+        torrents.forEach((t) => {
+            if (t.category === "") return;
+            if (!(t.category in categories)) categories[t.category] = { count: 0, size: 0 };
+            categories[t.category].count += 1;
+            categories[t.category].size += t.sizeWhenDone;
+        });
+
+        return [labels, trackers, categories];
     }, [config, torrents]);
 
     const [sections, setSections] = useReducer(
-        (_: SectionsVisibility<FilterSectionName>, sections: SectionsVisibility<FilterSectionName>) => {
-            setCurrentFilters({ verb: "set", filter: { id: "", filter: DefaultFilter } });
-            return sections;
-        }, config.values.interface.filterSections);
-    const [sectionsMap, setSectionsMap] = useState(getSectionsMap(sections));
+        (old: SectionsVisibility<FilterSectionName>, sections: SectionsVisibility<FilterSectionName>) => {
+            // a filter of a section that is hidden now must not stay in effect; reordering hides nothing
+            if (!sameVisibility(old, sections)) {
+                setCurrentFilters({ verb: "set", filter: { id: "", filter: DefaultFilter }, everywhere: true });
+            }
+            return pinFirst(sections);
+        }, config.values.interface.filterSections, pinFirst);
+
+    const statusSection = sections.find((s) => s.section === PinnedSection);
+
+    // the sections that can be dragged, as they are on screen
+    const shownSections = useMemo(() => sections
+        .filter((s) => s.visible && s.section !== PinnedSection)
+        .filter((s) => s.section !== "Categories" || capabilities.categories)
+        .map((s) => s.section),
+    [sections, capabilities.categories]);
+
+    const sectionTitles: Record<FilterSectionName, string> = {
+        Status: "Status",
+        Directories: "Directories",
+        Labels: labelNames.Many,
+        Trackers: "Trackers",
+        Categories: "Categories",
+    };
+
+    const onSectionDragEnd = useCallback((result: DropResult) => {
+        if (result.destination == null) return;
+        setSections(moveShownSection(sections, shownSections, result.source.index, result.destination.index));
+    }, [sections, shownSections]);
     const [statusFiltersVisibility, setStatusFiltersVisibility] = useState(config.values.interface.statusFiltersVisibility);
     const [compactDirectories, setCompactDirectories] = useState(config.values.interface.compactDirectories);
     const [recursiveDirectories, setRecursiveDirectories] = useState(config.values.interface.recursiveDirectories);
@@ -482,7 +534,6 @@ export const Filters = React.memo(function Filters({ torrents, currentFilters, s
         config.values.interface.compactDirectories = compactDirectories;
         config.values.interface.recursiveDirectories = recursiveDirectories;
         config.values.interface.showSizesInFilters = showSizes;
-        setSectionsMap(getSectionsMap(sections));
     }, [config, sections, statusFiltersVisibility, compactDirectories, recursiveDirectories, showSizes]);
 
     const [info, setInfo, handler] = useContextMenu();
@@ -507,7 +558,7 @@ export const Filters = React.memo(function Filters({ torrents, currentFilters, s
     const onRecursiveDirectoriesClick = useCallback((e: React.MouseEvent) => {
         e.stopPropagation();
         setRecursiveDirectories(!recursiveDirectories);
-        setCurrentFilters({ verb: "set", filter: { id: "", filter: DefaultFilter } });
+        setCurrentFilters({ verb: "set", filter: { id: "", filter: DefaultFilter }, everywhere: true });
     }, [recursiveDirectories, setCurrentFilters]);
 
     const onShowSizesClick = useCallback((e: React.MouseEvent) => {
@@ -573,7 +624,7 @@ export const Filters = React.memo(function Filters({ torrents, currentFilters, s
                     Show sizes
                 </MenuItem>
             </MemoSectionsContextMenu>
-            {sections[sectionsMap.Status].visible && <div style={{ order: sectionsMap.Status }}>
+            {statusSection?.visible === true && <div>
                 <LabeledSeparator className="mx-1.5" label="Status" />
                 {statusFilters.map((f) =>
                     (f.required === true || statusFiltersVisibility[f.name])
@@ -587,50 +638,95 @@ export const Filters = React.memo(function Filters({ torrents, currentFilters, s
                         showSizes={showSizes}
                     />)}
             </div>}
-            {sections[sectionsMap.Directories].visible && <div style={{ order: sectionsMap.Directories }}>
-                <LabeledSeparator className="mx-1.5 mt-2" label="Directories" />
-                {dirs.map((d) =>
-                    <DirFilterRow
-                        key={`dir-${d.path}`}
-                        id={`dir-${d.path}`}
-                        dir={d}
-                        expandedReducer={expandedReducer}
-                        {...{ torrents, currentFilters, setCurrentFilters }}
-                        showSizes={showSizes}
-                    />)}
-            </div>}
-            {sections[sectionsMap.Labels].visible && <div style={{ order: sectionsMap.Labels }}>
-                <LabeledSeparator className="mx-1.5 mt-2" label="Labels" />
-                <FilterRow
-                    id="nolabels"
-                    filter={noLabelsFilter}
-                    stats={statCount(torrents.filter(noLabelsFilter.filter))}
-                    currentFilters={currentFilters}
-                    setCurrentFilters={setCurrentFilters}
-                    showSizes={showSizes}
-                />
-                {Object.keys(labels).sort().map((label) =>
-                    <LabelFilterRow
-                        key={`labels-${label}`}
-                        label={label}
-                        stats={labels[label]}
-                        currentFilters={currentFilters}
-                        setCurrentFilters={setCurrentFilters}
-                        showSizes={showSizes}
-                    />)}
-            </div>}
-            {sections[sectionsMap.Trackers].visible && <div style={{ order: sectionsMap.Trackers }}>
-                <LabeledSeparator className="mx-1.5 mt-2" label="Trackers" />
-                {Object.keys(trackers).sort().map((tracker) =>
-                    <TrackerFilterRow
-                        key={`trackers-${tracker}-${renderKey}`}
-                        tracker={tracker}
-                        stats={trackers[tracker]}
-                        currentFilters={currentFilters}
-                        setCurrentFilters={setCurrentFilters}
-                        showSizes={showSizes}
-                    />)}
-            </div>}
+            <DragDropContext onDragEnd={onSectionDragEnd}>
+                <Droppable droppableId="filtersections">
+                    {(droppable) => (
+                        <div ref={droppable.innerRef} {...droppable.droppableProps}>
+                            {shownSections.map((section, index) =>
+                                <Draggable draggableId={`filtersection-${section}`} index={index} key={section}>
+                                    {(draggable, snapshot) => (
+                                        <div
+                                            ref={draggable.innerRef}
+                                            {...draggable.draggableProps}
+                                            className={snapshot.isDragging ? "rounded-sm bg-background opacity-90 shadow-md" : undefined}
+                                        >
+                                            <div
+                                                {...draggable.dragHandleProps}
+                                                className="cursor-grab"
+                                                title="Drag to reorder"
+                                            >
+                                                <LabeledSeparator
+                                                    className="mx-1.5 mt-2"
+                                                    label={<span className="flex items-center gap-0.5">
+                                                        <Icon.GripVertical size="12" />
+                                                        {sectionTitles[section]}
+                                                    </span>}
+                                                />
+                                            </div>
+                                            {section === "Directories" && dirs.map((d) =>
+                                                <DirFilterRow
+                                                    key={`dir-${d.path}`}
+                                                    id={`dir-${d.path}`}
+                                                    dir={d}
+                                                    expandedReducer={expandedReducer}
+                                                    {...{ torrents, currentFilters, setCurrentFilters }}
+                                                    showSizes={showSizes}
+                                                />)}
+                                            {section === "Labels" && <>
+                                                <FilterRow
+                                                    id="nolabels"
+                                                    filter={noLabelsFilter}
+                                                    stats={statCount(torrents.filter(noLabelsFilter.filter))}
+                                                    currentFilters={currentFilters}
+                                                    setCurrentFilters={setCurrentFilters}
+                                                    showSizes={showSizes}
+                                                />
+                                                {Object.keys(labels).sort().map((label) =>
+                                                    <LabelFilterRow
+                                                        key={`labels-${label}`}
+                                                        label={label}
+                                                        stats={labels[label]}
+                                                        currentFilters={currentFilters}
+                                                        setCurrentFilters={setCurrentFilters}
+                                                        showSizes={showSizes}
+                                                    />)}
+                                            </>}
+                                            {section === "Categories" && <>
+                                                <FilterRow
+                                                    id="nocategory"
+                                                    filter={noCategoryFilter}
+                                                    stats={statCount(torrents.filter(noCategoryFilter.filter))}
+                                                    currentFilters={currentFilters}
+                                                    setCurrentFilters={setCurrentFilters}
+                                                    showSizes={showSizes}
+                                                />
+                                                {Object.keys(categories).sort().map((category) =>
+                                                    <CategoryFilterRow
+                                                        key={`categories-${category}`}
+                                                        category={category}
+                                                        stats={categories[category]}
+                                                        currentFilters={currentFilters}
+                                                        setCurrentFilters={setCurrentFilters}
+                                                        showSizes={showSizes}
+                                                    />)}
+                                            </>}
+                                            {section === "Trackers" && Object.keys(trackers).sort().map((tracker) =>
+                                                <TrackerFilterRow
+                                                    key={`trackers-${tracker}-${renderKey}`}
+                                                    tracker={tracker}
+                                                    stats={trackers[tracker]}
+                                                    currentFilters={currentFilters}
+                                                    setCurrentFilters={setCurrentFilters}
+                                                    showSizes={showSizes}
+                                                />)}
+                                        </div>
+                                    )}
+                                </Draggable>)}
+                            {droppable.placeholder}
+                        </div>
+                    )}
+                </Droppable>
+            </DragDropContext>
         </div>
     );
 });

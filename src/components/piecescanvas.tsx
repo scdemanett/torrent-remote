@@ -20,11 +20,11 @@
 import type { CSSProperties } from "react";
 import React, { useEffect, useMemo, useRef } from "react";
 import { useResizeDetector } from "react-resize-detector";
-import type { Torrent } from "../rpc/torrent";
+import type { TorrentDetails } from "backend/types";
 
 const toDevicePixels = (cssPixels: number) => cssPixels * window.devicePixelRatio;
 
-export function PiecesCanvas(props: { torrent: Torrent }) {
+export function PiecesCanvas(props: { torrent: TorrentDetails }) {
     const { width: cssWidth, height: cssHeight, ref } = useResizeDetector({
         refreshMode: "throttle",
         refreshRate: 1000,
@@ -34,13 +34,12 @@ export function PiecesCanvas(props: { torrent: Torrent }) {
     const gridRef = useRef<HTMLCanvasElement>(null);
 
     const wantedPieces = useMemo(() => {
-        const result = new Array<boolean>(props.torrent.pieceCount);
+        // no pieces to show for a torrent without its metadata
+        const result = new Array<boolean>(Math.max(props.torrent.pieceCount, 0));
 
         const pieceSize = props.torrent.pieceSize;
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const lengths = props.torrent.files.map((f: any) => f.length);
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const wanted = props.torrent.fileStats.map((f: any) => f.wanted);
+        const lengths = props.torrent.files.map((f) => f.length);
+        const wanted = props.torrent.files.map((f) => f.wanted);
 
         let fileIndex = 0;
         let pieceIndex = 0;
@@ -90,14 +89,7 @@ export function PiecesCanvas(props: { torrent: Torrent }) {
         return [canvasWidth / cols, rows, cols];
     }, [props.torrent.pieceCount, cssWidth, cssHeight]);
 
-    const pieces = useMemo(() => {
-        const bstr = window.atob(props.torrent.pieces);
-        const bytes = new Uint8Array(bstr.length);
-        for (let i = 0; i < bstr.length; i++) {
-            bytes[i] = bstr.charCodeAt(i);
-        }
-        return bytes;
-    }, [props]);
+    const pieces = props.torrent.pieces;
 
     useEffect(() => {
         const canvas = gridRef.current as HTMLCanvasElement;

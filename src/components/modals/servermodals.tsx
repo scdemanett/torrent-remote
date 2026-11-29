@@ -20,24 +20,27 @@
 import { useDisclosure } from "hooks";
 import React, { memo, useCallback, useEffect, useImperativeHandle, useState } from "react";
 import { EditLabelsModal } from "./editlabels";
+import { EditCategoryModal } from "./editcategory";
 import { RemoveModal } from "./remove";
 import { MoveModal } from "./move";
 import { AddMagnet, AddTorrent } from "./add";
 import { DaemonSettingsModal } from "./daemon";
 import { EditTorrent } from "./edittorrent";
 import type { ServerTabsRef } from "components/servertabs";
+import type { TorrentId } from "backend/types";
 import { EditTrackers } from "./edittrackers";
 const { TAURI, appWindow } = await import(/* webpackChunkName: "taurishim" */"taurishim");
 
 export interface ModalCallbacks {
     setLabels: () => void,
+    setCategory: () => void,
     remove: () => void,
     move: () => void,
     addMagnet: () => void,
     addTorrent: () => void,
     daemonSettings: () => void,
     /** with a torrent id, edits only that torrent; otherwise all selected */
-    editTrackers: (torrentId?: number) => void,
+    editTrackers: (torrentId?: TorrentId) => void,
     editTorrent: () => void,
 }
 
@@ -75,19 +78,21 @@ const ServerModals = React.forwardRef<ModalCallbacks, ServerModalsProps>(functio
     const [showAddTorrentModal, { open: openAddTorrentModal, close: closeAddTorrentModal }] = useDisclosure(false);
 
     const [showLabelsModal, openLabelsModal, closeLabelsModal] = usePausingModalState(props.runUpdates);
+    const [showCategoryModal, openCategoryModal, closeCategoryModal] = usePausingModalState(props.runUpdates);
     const [showRemoveModal, openRemoveModal, closeRemoveModal] = usePausingModalState(props.runUpdates);
     const [showMoveModal, openMoveModal, closeMoveModal] = usePausingModalState(props.runUpdates);
     const [showDaemonSettingsModal, openDaemonSettingsModal, closeDaemonSettingsModal] = usePausingModalState(props.runUpdates);
     const [showEditTrackersModal, openEditTrackersModal, closeEditTrackersModal] = usePausingModalState(props.runUpdates);
     const [showEditTorrentModal, openEditTorrentModal, closeEditTorrentModal] = usePausingModalState(props.runUpdates);
-    const [editTrackersTorrentId, setEditTrackersTorrentId] = useState<number>();
-    const openEditTrackers = useCallback((torrentId?: number) => {
+    const [editTrackersTorrentId, setEditTrackersTorrentId] = useState<TorrentId>();
+    const openEditTrackers = useCallback((torrentId?: TorrentId) => {
         setEditTrackersTorrentId(torrentId);
         openEditTrackersModal();
     }, [openEditTrackersModal]);
 
     useImperativeHandle(ref, () => ({
         setLabels: openLabelsModal,
+        setCategory: openCategoryModal,
         remove: openRemoveModal,
         move: openMoveModal,
         addMagnet: openAddMagnetModal,
@@ -199,6 +204,7 @@ const ServerModals = React.forwardRef<ModalCallbacks, ServerModalsProps>(functio
 
     return <>
         <EditLabelsModal opened={showLabelsModal} close={closeLabelsModal} />
+        <EditCategoryModal opened={showCategoryModal} close={closeCategoryModal} />
         <RemoveModal opened={showRemoveModal} close={closeRemoveModal} />
         <MoveModal opened={showMoveModal} close={closeMoveModal} />
         <AddMagnet

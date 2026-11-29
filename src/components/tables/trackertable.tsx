@@ -17,11 +17,9 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type { AccessorFn, CellContext, ColumnDef } from "@tanstack/react-table";
+import type { CellContext, ColumnDef } from "@tanstack/react-table";
 import React, { useCallback } from "react";
-import type { Torrent, TrackerStats } from "rpc/torrent";
-import { getTrackerAnnounceState } from "rpc/torrent";
-import type { TrackerStatsFieldsType } from "rpc/transmission";
+import type { TorrentDetails, Tracker } from "backend/types";
 import { secondsToHumanReadableStr } from "trutil";
 import type { TrguiTableFeatures } from "./common";
 import { TrguiTable, useStandardSelect } from "./common";
@@ -30,29 +28,29 @@ import { ContextMenu, MenuItem, useContextMenu } from "components/contextmenu";
 import * as Icon from "react-bootstrap-icons";
 
 interface TableFieldProps {
-    entry: TrackerStats,
-    fieldName: TrackerStatsFieldsType,
+    entry: Tracker,
+    fieldName: keyof Tracker,
 }
 
 interface TableField {
-    name: TrackerStatsFieldsType,
+    /** Identifies the column in saved layouts, kept from when the table showed Transmission's own fields */
+    columnId: string,
+    name: keyof Tracker,
     label: string,
-    columnId?: string,
-    accessorFn?: AccessorFn<TrackerStats>,
     component?: React.FunctionComponent<TableFieldProps>,
 }
 
 const AllFields: readonly TableField[] = [
-    { name: "announce", label: "Announce URL" },
-    { name: "announceState", label: "Status", columnId: "status", accessorFn: getTrackerAnnounceState },
-    { name: "nextAnnounceTime", label: "Next update", component: NextUpdateField },
-    { name: "seederCount", label: "Seeds", component: NumberField },
-    { name: "leecherCount", label: "Peers", component: NumberField },
-    { name: "downloadCount", label: "Downloads", component: NumberField },
-] as const;
+    { columnId: "announce", name: "announce", label: "Announce URL" },
+    { columnId: "status", name: "status", label: "Status" },
+    { columnId: "nextAnnounceTime", name: "nextAnnounceTime", label: "Next update", component: NextUpdateField },
+    { columnId: "seederCount", name: "seeders", label: "Seeds", component: NumberField },
+    { columnId: "leecherCount", name: "leechers", label: "Peers", component: NumberField },
+    { columnId: "downloadCount", name: "downloads", label: "Downloads", component: NumberField },
+];
 
-const Columns = AllFields.map((field): ColumnDef<TrguiTableFeatures, TrackerStats> => {
-    const cell = (props: CellContext<TrguiTableFeatures, TrackerStats, unknown>) => {
+const Columns = AllFields.map((field): ColumnDef<TrguiTableFeatures, Tracker> => {
+    const cell = (props: CellContext<TrguiTableFeatures, Tracker, unknown>) => {
         if (field.component !== undefined) {
             return <field.component entry={props.row.original} fieldName={field.name} />;
         } else {
@@ -61,15 +59,15 @@ const Columns = AllFields.map((field): ColumnDef<TrguiTableFeatures, TrackerStat
     };
     return {
         header: field.label,
-        accessorKey: field.name,
-        accessorFn: field.accessorFn,
+        id: field.columnId,
+        accessorFn: (tracker) => tracker[field.name],
         cell,
     };
 });
 
 function NextUpdateField(props: TableFieldProps) {
-    if (props.entry.announceState !== 1) return <div>-</div>;
-    const seconds = props.entry[props.fieldName] - Math.floor(Date.now() / 1000);
+    // 0 when no announce is scheduled
+    const seconds = props.entry.nextAnnounceTime - Math.floor(Date.now() / 1000);
     if (seconds > 0) return <div>{secondsToHumanReadableStr(seconds)}</div>;
     return <div>-</div>;
 }
@@ -81,17 +79,17 @@ function NumberField(props: TableFieldProps) {
 }
 
 export function TrackersTable(props: {
-    torrent: Torrent,
+    torrent: TorrentDetails,
     modals: React.RefObject<ModalCallbacks | null>,
 }) {
-    const getRowId = useCallback((t: TrackerStats) => String(t.id), []);
+    const getRowId = useCallback((t: Tracker) => t.id, []);
 
     const [selected, selectedReducer] = useStandardSelect();
 
     const [info, setInfo, handler] = useContextMenu();
 
     const { modals } = props;
-    const torrentId = props.torrent.id as number;
+    const torrentId = props.torrent.id;
     const editTrackers = useCallback(() => {
         modals.current?.editTrackers(torrentId);
     }, [modals, torrentId]);
@@ -106,10 +104,10 @@ export function TrackersTable(props: {
                     Edit trackers...
                 </MenuItem>
             </ContextMenu>
-            <TrguiTable<TrackerStats> {...{
+            <TrguiTable<Tracker> {...{
                 tablename: "trackers",
                 columns: Columns,
-                data: props.torrent.trackerStats,
+                data: props.torrent.trackers,
                 selected,
                 getRowId,
                 selectedReducer,

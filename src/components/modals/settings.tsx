@@ -34,6 +34,8 @@ import { RhfCheckbox, RhfPassword, RhfText } from "components/formfields";
 import { Button } from "components/ui/button";
 import { TextareaField, TextInput } from "components/ui/fields";
 import { SegmentedControl } from "components/ui/segmented-control";
+import type { BackendKind } from "backend/types";
+import { BackendNames } from "backend/types";
 import { Switch } from "components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "components/ui/tabs";
 const { TAURI, invoke } = await import(/* webpackChunkName: "taurishim" */"taurishim");
@@ -171,25 +173,34 @@ function validateServerUrl(value: unknown) {
     return true;
 }
 
-const DEFAULT_RPC_PATH = "/transmission/rpc";
-
-const DEFAULT_RPC_PORT = "9091";
-
-/** The rpc url as edited: the server address with optional port and rpc path overrides */
-interface ServerUrlParts {
-    address: string,
-    // empty means DEFAULT_RPC_PORT
+/** Where each kind of server listens unless told otherwise */
+interface UrlDefaults {
     port: string,
-    // empty means DEFAULT_RPC_PATH
+    /** "" when the api is at the root of the address */
     path: string,
 }
 
-function portOverride(port: string): string {
-    return port === DEFAULT_RPC_PORT ? "" : port;
+const URL_DEFAULTS: Record<BackendKind, UrlDefaults> = {
+    transmission: { port: "9091", path: "/transmission/rpc" },
+    // the address of the web interface, the api is found under it
+    qbittorrent: { port: "8080", path: "" },
+};
+
+/** The server url as edited: the server address with optional port and path overrides */
+interface ServerUrlParts {
+    address: string,
+    // empty means the default port
+    port: string,
+    // empty means the default path
+    path: string,
 }
 
-function pathOverride(path: string): string {
-    return path === "/" || path === DEFAULT_RPC_PATH ? "" : path;
+function portOverride(port: string, defaults: UrlDefaults): string {
+    return port === defaults.port ? "" : port;
+}
+
+function pathOverride(path: string, defaults: UrlDefaults): string {
+    return path === "/" || path === defaults.path ? "" : path;
 }
 
 /** An address typed without a scheme is taken as http */
@@ -202,34 +213,34 @@ function explicitPort(address: string): string | undefined {
     return /^[a-z][a-z0-9+.-]*:\/\/[^/]*?:(\d+)(?:\/|$)/i.exec(address)?.[1];
 }
 
-function splitServerUrl(url: string): ServerUrlParts {
+function splitServerUrl(url: string, defaults: UrlDefaults): ServerUrlParts {
     try {
         const parsed = new URL(url);
-        // a saved url without a port means the scheme's own port, not the Transmission default
+        // a saved url without a port means the scheme's own port, not the server's default
         const port = parsed.port !== "" ? parsed.port : parsed.protocol === "https:" ? "443" : "80";
         return {
             address: `${parsed.protocol}//${parsed.hostname}`,
-            port: portOverride(port),
-            path: pathOverride(parsed.pathname + parsed.search),
+            port: portOverride(port, defaults),
+            path: pathOverride(parsed.pathname + parsed.search, defaults),
         };
     } catch {
         return { address: url, port: "", path: "" };
     }
 }
 
-function joinServerUrl({ address, port, path }: ServerUrlParts): string {
+function joinServerUrl({ address, port, path }: ServerUrlParts, defaults: UrlDefaults): string {
     const trimmed = address.trim().replace(/\/+$/, "");
     if (trimmed === "") return "";
     const base = withScheme(trimmed);
-    const rpcPort = port.trim() === "" ? DEFAULT_RPC_PORT : port.trim();
-    const rpcPath = path.trim() === "" ? DEFAULT_RPC_PATH : path.trim();
+    const rpcPort = port.trim() === "" ? defaults.port : port.trim();
+    const rpcPath = path.trim() === "" ? defaults.path : path.trim();
     return base
         + (explicitPort(base) !== undefined ? "" : `:${rpcPort}`)
-        + (rpcPath.startsWith("/") ? "" : "/") + rpcPath;
+        + (rpcPath === "" || rpcPath.startsWith("/") ? "" : "/") + rpcPath;
 }
 
 /** Moves a port or path typed or pasted into the address field over to their own fields */
-function liftFromAddress(parts: ServerUrlParts): ServerUrlParts | undefined {
+function liftFromAddress(parts: ServerUrlParts, defaults: UrlDefaults): ServerUrlParts | undefined {
     const address = withScheme(parts.address.trim());
     try {
         const parsed = new URL(address);
@@ -238,8 +249,8 @@ function liftFromAddress(parts: ServerUrlParts): ServerUrlParts | undefined {
         if (!hasPath && port === undefined) return undefined;
         return {
             address: `${parsed.protocol}//${parsed.hostname}`,
-            port: port !== undefined ? portOverride(port) : parts.port,
-            path: hasPath ? pathOverride(parsed.pathname + parsed.search) : parts.path,
+            port: port !== undefined ? portOverride(port, defaults) : parts.port,
+            path: hasPath ? pathOverride(parsed.pathname + parsed.search, defaults) : parts.path,
         };
     } catch {
         return undefined;
@@ -287,13 +298,25 @@ function ServerPanel(props: ServerPanelProps) {
                 : formatPathMappings(pathMappings));
     }, [pathMappings]);
 
+    const kind = props.form.watch(`servers.${props.current}.connection.type`) ?? "transmission";
+    const defaults = URL_DEFAULTS[kind];
+
     const url = props.form.watch(`servers.${props.current}.connection.url`);
-    const [urlParts, setUrlParts] = useState(() => splitServerUrl(url));
+    const [urlParts, setUrlParts] = useState(() => splitServerUrl(url, defaults));
 
     useEffect(() => {
         // same as the mappings: keep what was typed, follow changes from outside
-        setUrlParts((current) => joinServerUrl(current) === url ? current : splitServerUrl(url));
-    }, [url]);
+        setUrlParts((current) => joinServerUrl(current, defaults) === url ? current : splitServerUrl(url, defaults));
+    }, [url, defaults]);
+
+    const setKind = (newKind: BackendKind) => {
+        if (newKind === kind) return;
+        props.form.setValue(`servers.${props.current}.connection.type`, newKind, { shouldDirty: true });
+        // port and path left at their defaults follow the new kind of server
+        props.form.setValue(
+            `servers.${props.current}.connection.url`, joinServerUrl(urlParts, URL_DEFAULTS[newKind]),
+            { shouldDirty: true, shouldValidate: true });
+    };
 
     return (
         <div className="flex flex-grow flex-col gap-2">
@@ -306,6 +329,15 @@ function ServerPanel(props: ServerPanelProps) {
                 autoCapitalize="off"
             />
 
+            <div className="flex items-center gap-3">
+                <span className="text-sm">Server type</span>
+                <SegmentedControl
+                    value={kind}
+                    onChange={(value) => { setKind(value as BackendKind); }}
+                    data={(Object.keys(BackendNames) as BackendKind[]).map((k) => ({ value: k, label: BackendNames[k] }))}
+                />
+            </div>
+
             <Controller
                 control={props.form.control}
                 name={`servers.${props.current}.connection.url`}
@@ -313,7 +345,7 @@ function ServerPanel(props: ServerPanelProps) {
                 render={({ field, fieldState }) => {
                     const update = (parts: ServerUrlParts) => {
                         setUrlParts(parts);
-                        field.onChange(joinServerUrl(parts));
+                        field.onChange(joinServerUrl(parts, defaults));
                     };
                     return <>
                         <div className="flex items-start gap-2">
@@ -325,8 +357,8 @@ function ServerPanel(props: ServerPanelProps) {
                                 value={urlParts.address}
                                 onChange={(e) => { update({ ...urlParts, address: e.target.value }); }}
                                 onBlur={() => {
-                                    // a complete rpc url typed or pasted here is split into the three fields
-                                    const lifted = liftFromAddress(urlParts);
+                                    // a complete url typed or pasted here is split into the three fields
+                                    const lifted = liftFromAddress(urlParts, defaults);
                                     if (lifted !== undefined) update(lifted);
                                     field.onBlur();
                                 }}
@@ -339,7 +371,7 @@ function ServerPanel(props: ServerPanelProps) {
                             <TextInput
                                 wrapperClassName="w-28 shrink-0"
                                 label="Port"
-                                placeholder={DEFAULT_RPC_PORT}
+                                placeholder={defaults.port}
                                 inputMode="numeric"
                                 maxLength={5}
                                 value={urlParts.port}
@@ -349,8 +381,10 @@ function ServerPanel(props: ServerPanelProps) {
                             />
                         </div>
                         <TextInput
-                            label={`RPC path (leave empty for ${DEFAULT_RPC_PATH})`}
-                            placeholder={DEFAULT_RPC_PATH}
+                            label={defaults.path !== ""
+                                ? `RPC path (leave empty for ${defaults.path})`
+                                : "Path (only needed behind a reverse proxy)"}
+                            placeholder={defaults.path}
                             value={urlParts.path}
                             onChange={(e) => { update({ ...urlParts, path: e.target.value }); }}
                             onBlur={field.onBlur}

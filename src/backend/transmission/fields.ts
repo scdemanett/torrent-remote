@@ -17,12 +17,11 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type { PaletteColorRef } from "palette";
-
 // See https://github.com/transmission/transmission/blob/main/docs/rpc-spec.md
 // and https://github.com/transmission/transmission/blob/main/libtransmission/transmission.h
 
-export const Status = {
+/** tr_torrent_activity */
+export const TrStatus = {
     stopped: 0,
     queuedToVerify: 1,
     verifying: 2,
@@ -32,38 +31,11 @@ export const Status = {
     seeding: 6,
 } as const;
 
-export const StatusStrings = [
-    "Stopped",
-    "Waiting",
-    "Verifying",
-    "Waiting",
-    "Downloading",
-    "Waiting",
-    "Seeding",
-] as const;
-
-export type PriorityNumberType = -1 | 0 | 1;
-
-export const BandwidthPriority = {
-    low: -1,
-    normal: 0,
-    high: 1,
-} as const;
-
-export const PriorityStrings = new Map<PriorityNumberType, string>([
-    [-1, "Low"],
-    [0, "Normal"],
-    [1, "High"],
-]);
-
-export const PriorityColors = new Map<PriorityNumberType, PaletteColorRef>([
-    [-1, "yellow.6"],
-    [0, "teal"],
-    [1, "orange.7"],
-]);
-
+// Fields that are always requested: the hash is the torrent's id, the rest is
+// needed by filters, the status bar and error reporting.
 export const TorrentMinimumFields = [
     "id", // number tr_torrent
+    "hashString", // string tr_torrent_view
     "name", // string tr_torrent_view
     // following are needed by filters
     "status", // number (see below) tr_stat
@@ -100,7 +72,6 @@ export const TorrentFields = [
     "etaIdle", // number tr_stat
     "file-count", // number tr_info
     "group", // string
-    "hashString", // string tr_torrent_view
     "haveUnchecked", // number tr_stat
     "honorsSessionLimits", // boolean tr_torrent
     "isFinished", // boolean tr_stat
@@ -318,26 +289,13 @@ export const PeerStatsFields = [
 
 export type PeerStatsFieldsType = typeof PeerStatsFields[number];
 
-export interface SessionStatEntry {
-    uploadedBytes: number,
-    downloadedBytes: number,
-    filesAdded: number,
-    sessionCount: number,
-    secondsActive: number,
-}
-
-export interface SessionStatistics {
-    "cumulative-stats": SessionStatEntry,
-    "current-stats": SessionStatEntry,
-}
-
 export const BandwidthGroupFields = [
     "honorsSessionLimits", // boolean true if session upload limits are honored
     "name", // string Bandwidth group name
     "speed-limit-down-enabled", // boolean true means enabled
     "speed-limit-down", // number max global download speed (KBps)
     "speed-limit-up-enabled", // boolean true means enabled
-    "speed-limit-up number", // max global upload speed (KBps)
+    "speed-limit-up", // number max global upload speed (KBps)
 ] as const;
 
 export type BandwidthGroupFieldType = typeof BandwidthGroupFields[number];

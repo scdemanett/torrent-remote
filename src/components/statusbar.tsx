@@ -20,8 +20,7 @@
 import React, { useContext, useEffect, useMemo, useState } from "react";
 import { byteRateToHumanReadableStr, bytesToHumanReadableStr } from "../trutil";
 import * as Icon from "react-bootstrap-icons";
-import type { SessionInfo } from "rpc/client";
-import type { Torrent } from "rpc/torrent";
+import type { SessionState, Torrent, TorrentId } from "backend/types";
 import { ColorSchemeToggle, ShowVersion } from "components/miscbuttons";
 import { ConfigContext, ServerConfigContext } from "config";
 import { MenuDivider, MenuItem, MenuSpacer, useContextMenu } from "./contextmenu";
@@ -30,10 +29,10 @@ import { MemoSectionsContextMenu, getSectionsMap } from "./sectionscontextmenu";
 const { TAURI, appWindow } = await import(/* webpackChunkName: "taurishim" */"taurishim");
 
 export interface StatusbarProps {
-    session: SessionInfo | undefined,
+    session: SessionState | undefined,
     torrents: Torrent[],
     filteredTorrents: Torrent[],
-    selectedTorrents: Set<number>,
+    selectedTorrents: Set<TorrentId>,
     hostname: string,
     showMisc: boolean,
 }
@@ -44,28 +43,28 @@ export function Statusbar({ session, torrents, filteredTorrents, selectedTorrent
 
     const serverFields = useMemo(() => ({
         downRateLimit: session !== undefined
-            ? session["alt-speed-enabled"] === true
-                ? session["alt-speed-down"] as number
-                : session["speed-limit-down-enabled"] === true
-                    ? session["speed-limit-down"] as number
+            ? session.altSpeedEnabled
+                ? session.altSpeedDown
+                : session.speedLimitDownEnabled
+                    ? session.speedLimitDown
                     : -1
             : -1,
         upRateLimit: session !== undefined
-            ? session["alt-speed-enabled"] === true
-                ? session["alt-speed-up"] as number
-                : session["speed-limit-up-enabled"] === true
-                    ? session["speed-limit-up"] as number
+            ? session.altSpeedEnabled
+                ? session.altSpeedUp
+                : session.speedLimitUpEnabled
+                    ? session.speedLimitUp
                     : -1
             : -1,
-        free: session?.["download-dir-free-space"] as number ?? 0,
+        free: session?.freeSpace ?? 0,
     }), [session]);
 
     const [sizeSelected, sizeDone, sizeLeft] = useMemo(() => {
         const selected = filteredTorrents.filter((t) => selectedTorrents.has(t.id));
 
         return [
-            bytesToHumanReadableStr(selected.reduce((p, t) => p + (t.sizeWhenDone as number), 0)),
-            bytesToHumanReadableStr(selected.reduce((p, t) => p + (t.haveValid as number), 0)),
+            bytesToHumanReadableStr(selected.reduce((p, t) => p + t.sizeWhenDone, 0)),
+            bytesToHumanReadableStr(selected.reduce((p, t) => p + t.haveValid, 0)),
             bytesToHumanReadableStr(selected.reduce((p, t) => p + Math.max(t.sizeWhenDone - t.haveValid, 0), 0)),
         ];
     }, [filteredTorrents, selectedTorrents]);
@@ -83,13 +82,13 @@ export function Statusbar({ session, torrents, filteredTorrents, selectedTorrent
     const [downRate, upRate, sizeTotal] = useMemo(() => [
         bytesToHumanReadableStr(
             (showGlobalSpeeds ? torrents : filteredTorrents)
-                .reduce((p, t) => p + (t.rateDownload as number), 0),
+                .reduce((p, t) => p + t.rateDownload, 0),
         ),
         bytesToHumanReadableStr(
             (showGlobalSpeeds ? torrents : filteredTorrents)
-                .reduce((p, t) => p + (t.rateUpload as number), 0),
+                .reduce((p, t) => p + t.rateUpload, 0),
         ),
-        bytesToHumanReadableStr(filteredTorrents.reduce((p, t) => p + (t.sizeWhenDone as number), 0)),
+        bytesToHumanReadableStr(filteredTorrents.reduce((p, t) => p + t.sizeWhenDone, 0)),
     ], [showGlobalSpeeds, torrents, filteredTorrents]);
 
     useEffect(() => {
@@ -124,7 +123,7 @@ export function Statusbar({ session, torrents, filteredTorrents, selectedTorrent
             {sections[sectionsMap.Connection].visible
                 && <div style={{ flex: "1 1 23%", order: sectionsMap.Connection }}>
                     <span className="mr-1"><Icon.Diagram2 /></span>
-                    <span>{`${session?.version as string ?? "<not connected>"} at ${hostname}`}</span>
+                    <span>{`${session?.version ?? "<not connected>"} at ${hostname}`}</span>
                 </div>}
             {sections[sectionsMap["Download speed "]].visible
                 && <div style={{ flex: "1 1 15%", order: sectionsMap["Download speed "] }}>

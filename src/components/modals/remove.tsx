@@ -22,7 +22,7 @@ import { HkModal, TorrentsNames } from "./common";
 import React, { useCallback, useContext, useEffect, useState } from "react";
 import { useRemoveTorrents } from "queries";
 import { notifications } from "notifications";
-import { useServerSelectedTorrents } from "rpc/torrent";
+import { useServerSelectedTorrents } from "backend/context";
 import { ConfigContext } from "config";
 import { Button } from "components/ui/button";
 import { CheckboxField } from "components/ui/fields";

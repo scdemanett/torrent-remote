@@ -21,13 +21,15 @@ import React from "react";
 import type {
     SortingState, ColumnSizingState, ColumnVisibilityState, ColumnOrderState,
 } from "@tanstack/react-table";
-import type { PriorityNumberType } from "rpc/transmission";
+import type { BackendKind, Priority } from "backend/types";
 const { readConfigText, writeConfigText } = await import(/* webpackChunkName: "taurishim" */"taurishim");
 
 export type ColorScheme = "light" | "dark" | "auto";
 export type ComputedColorScheme = "light" | "dark";
 
 export interface ServerConnection {
+    /** Which daemon this is, Transmission when missing */
+    type?: BackendKind,
     url: string,
     username: string,
     password: string,
@@ -81,7 +83,8 @@ export type TableName = typeof TableNames[number];
 
 export type SplitType = "vertical" | "horizontal";
 
-const FilterSections = ["Status", "Directories", "Labels", "Trackers"] as const;
+// New sections go last: saved settings are merged over the defaults by position
+const FilterSections = ["Status", "Directories", "Labels", "Trackers", "Categories"] as const;
 export type FilterSectionName = typeof FilterSections[number];
 
 const StatusFilters = [
@@ -186,7 +189,7 @@ interface Settings {
         addTorrentStartSelection: boolean,
         addTorrentSequential: boolean,
         addTorrentPriority: AddTorrentPriorityOption,
-        addTorrentPrioritySelection: PriorityNumberType, // normal priority
+        addTorrentPrioritySelection: Priority, // normal priority
         deleteTorrentData: DeleteTorrentDataOption,
         deleteTorrentDataSelection: boolean,
         numLastSaveDirs: number,
@@ -351,6 +354,25 @@ const DefaultSettings: Settings = {
 // "trguing interface settings" files exported by TrguiNG are still accepted
 const interfaceSettingsTypes = ["torrent-remote interface settings", "trguing interface settings"];
 
+/**
+ * Saved section lists may lack sections added since, or (after importing
+ * settings) name some twice. Keeps the saved order, adds what is missing.
+ */
+export function completeSections<S extends string>(
+    saved: SectionsVisibility<S>, all: readonly S[],
+): SectionsVisibility<S> {
+    const result: SectionsVisibility<S> = [];
+    for (const entry of saved) {
+        if (all.includes(entry.section) && !result.some((r) => r.section === entry.section)) {
+            result.push(entry);
+        }
+    }
+    for (const section of all) {
+        if (!result.some((r) => r.section === section)) result.push({ section, visible: true });
+    }
+    return result;
+}
+
 export class Config {
     values = DefaultSettings;
 
@@ -388,6 +410,8 @@ export class Config {
         }
 
         // sanitize data
+        this.values.interface.filterSections =
+            completeSections(this.values.interface.filterSections, FilterSections);
         this.values.app.openTabs = this.values.app.openTabs.filter(
             (name) => this.values.servers.find((s) => s.name === name) !== undefined,
         );
@@ -402,12 +426,19 @@ export class Config {
         return this;
     }
 
+    private writing: Promise<void> = Promise.resolve();
+
     async save() {
-        const values = { ...this.values };
-        values.servers = values.servers.map(
-            (s) => ({ ...s, connection: { ...s.connection, password: obfuscate(s.connection.password) } }));
-        const configText = JSON.stringify(values, null, "    ");
-        await writeConfigText(configText);
+        // One write at a time: saves come from several places and two writes
+        // of the same file at once could leave it garbled.
+        this.writing = this.writing.catch(() => { }).then(async () => {
+            const values = { ...this.values };
+            values.servers = values.servers.map(
+                (s) => ({ ...s, connection: { ...s.connection, password: obfuscate(s.connection.password) } }));
+            const configText = JSON.stringify(values, null, "    ");
+            await writeConfigText(configText);
+        });
+        await this.writing;
     }
 
     getTheme() {

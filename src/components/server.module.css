@@ -1,5 +1,9 @@
 .serverContainer {
     position: relative;
+    /* keeps the cover shown while the session loads or fails under the dialogs,
+       which are outside this container: the server's settings have to be
+       reachable to correct a wrong password */
+    isolation: isolate;
     width: 100%;
     height: 100%;
 }

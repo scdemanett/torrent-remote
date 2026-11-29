@@ -18,8 +18,14 @@
  */
 
 import { fileSystemSafeName, chainedIterables } from "trutil";
-import type { Torrent, TorrentBase, TorrentFile } from "./rpc/torrent";
-import type { PriorityNumberType } from "rpc/transmission";
+import type { Priority, TorrentFile, TorrentId } from "backend/types";
+
+/** What the tree is built from: a torrent on the server, or a .torrent file that is not added yet */
+export interface FileTreeSource {
+    id: TorrentId,
+    name: string,
+    files: Array<Pick<TorrentFile, "name" | "length"> & Partial<TorrentFile>>,
+}
 
 interface Entry {
     name: string,
@@ -36,12 +42,12 @@ interface Entry {
 export interface FileEntry extends Entry {
     index: number,
     want: boolean,
-    priority: PriorityNumberType,
+    priority: Priority,
 }
 
 export interface DirEntry extends Entry {
     want?: boolean,
-    priority?: PriorityNumberType,
+    priority?: Priority,
     subdirs: Map<string, DirEntry>,
     files: Map<string, FileEntry>,
 }
@@ -59,12 +65,12 @@ export function isDirEntry(entry: FileDirEntry): entry is DirEntry {
 export class CachedFileTree {
     tree!: DirEntry;
     torrenthash: string;
-    torrentId: number;
+    torrentId: TorrentId;
     files!: FileEntry[];
     filePathToIndex!: Record<string, number>;
     initialized!: boolean;
 
-    constructor(hash: string, id: number) {
+    constructor(hash: string, id: TorrentId) {
         this.torrenthash = hash;
         this.torrentId = id;
         this._reset();
@@ -115,7 +121,7 @@ export class CachedFileTree {
         let size = 0;
         let done = 0;
         const want = new Set<boolean | undefined>();
-        const priority = new Set<PriorityNumberType | undefined>();
+        const priority = new Set<Priority | undefined>();
 
         const update = (e: FileDirEntry) => {
             size += e.size;
@@ -134,22 +140,23 @@ export class CachedFileTree {
         dir.priority = priority.size === 1 ? [...priority][0] : undefined;
     }
 
-    parse(torrent: TorrentBase, fromFile: boolean) {
-        this.torrenthash = torrent.hashString as string;
+    parse(torrent: FileTreeSource, fromFile: boolean) {
+        this.torrenthash = torrent.id;
 
-        this.files = (torrent.files as TorrentFile[]).map((entry: TorrentFile, index: number): FileEntry => {
-            const path = (entry.name as string).replace(/\\/g, "/");
+        this.files = torrent.files.map((entry, index): FileEntry => {
+            const path = entry.name.replace(/\\/g, "/");
+            const done = fromFile ? 0 : entry.bytesCompleted ?? 0;
 
             return {
                 index,
                 name: path.substring(path.lastIndexOf("/") + 1),
                 level: 0,
                 fullpath: path,
-                size: entry.length as number,
-                want: fromFile ? true : torrent.fileStats[index].wanted as boolean,
-                done: fromFile ? 0 : torrent.fileStats[index].bytesCompleted,
-                percent: fromFile ? 0 : torrent.fileStats[index].bytesCompleted * 100 / entry.length,
-                priority: fromFile ? 0 : torrent.fileStats[index].priority,
+                size: entry.length,
+                want: fromFile ? true : entry.wanted !== false,
+                done,
+                percent: done * 100 / entry.length,
+                priority: fromFile ? 0 : entry.priority ?? 0,
                 isSelected: false,
                 wantedUpdating: false,
             };
@@ -214,21 +221,21 @@ export class CachedFileTree {
         }
     }
 
-    update(torrent: Torrent) {
-        const files = torrent.files as TorrentFile[];
+    update(torrent: { id: TorrentId, name: string, files: TorrentFile[] }) {
         // update wanted, priority, done and percent fields in the tree
-        files.forEach((entry: TorrentFile, index: number) => {
-            const path = (entry.name as string).replace(/\\/g, "/");
-            if (this.files[index].fullpath !== path) {
+        for (const [index, entry] of torrent.files.entries()) {
+            const path = entry.name.replace(/\\/g, "/");
+            if (this.files[index]?.fullpath !== path) {
+                // files were renamed on the server, start over
                 this._reset();
                 this.parse(torrent, false);
                 return;
             }
-            this.files[index].want = torrent.fileStats[index].wanted;
-            this.files[index].priority = torrent.fileStats[index].priority;
-            this.files[index].done = torrent.fileStats[index].bytesCompleted as number;
+            this.files[index].want = entry.wanted;
+            this.files[index].priority = entry.priority;
+            this.files[index].done = entry.bytesCompleted;
             this.files[index].percent = this.files[index].done * 100 / this.files[index].size;
-        });
+        }
         const clearWantedUpdating = (node: DirEntry) => {
             node.wantedUpdating = false;
             node.files.forEach((f) => {

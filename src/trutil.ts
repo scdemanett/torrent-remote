@@ -88,6 +88,17 @@ export function torrentContentPath(torrent: Pick<Torrent, "contentPath" | "downl
     return ensurePathDelimiter(torrent.downloadDir) + fileSystemSafeName(torrent.name);
 }
 
+/** How often a failed request is tried again before it counts as failed */
+const RequestRetries = 3;
+
+/**
+ * Whether a failed request is tried again. Not while the window is out of
+ * sight, see the query client in queries.ts.
+ */
+export function retriesRequest(failureCount: number, focused: boolean): boolean {
+    return focused && failureCount < RequestRetries;
+}
+
 export function ensurePathDelimiter(path: string): string {
     if (path.length === 0) return "";
     let delimiter = "/";

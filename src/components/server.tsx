@@ -239,14 +239,19 @@ export function Server({ hostname, tabsRef, toolbarExtra, toggleTabStrip }: Serv
 
     // Mirror the connection state onto the tray icon (see tray.rs). The effect
     // only fires when the state changes, and again when the window is shown
-    // because the background poller owns the tray while it is hidden.
-    const trayState = overlayVisible || torrentsIsError
+    // because the background poller may own the tray while it is closed.
+    // Nothing is said while a server is still being asked for the first time,
+    // as after changing to a tab that was not looked at for a while: the icon
+    // keeps what it shows instead of going grey for a moment.
+    const trayState = sessionIsError || torrentsIsError || session?.unsupported !== undefined
         ? "disconnected"
-        : torrents?.some((t) => t.status === "downloading" || t.status === "seeding") === true
-            ? "active"
-            : "idle";
+        : sessionIsLoading || torrents === undefined
+            ? undefined
+            : torrents.some((t) => t.status === "downloading" || t.status === "seeding")
+                ? "active"
+                : "idle";
     useEffect(() => {
-        if (!TAURI) return;
+        if (!TAURI || trayState === undefined) return;
         void invoke("set_tray_state", { state: trayState });
         const unlisten = appWindow.listen("window-shown", () => {
             void invoke("set_tray_state", { state: trayState });

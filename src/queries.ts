@@ -17,7 +17,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { QueryClient, useMutation, useQuery } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryClient, useMutation, useQuery } from "@tanstack/react-query";
+import { retriesRequest } from "trutil";
 import type { CachedFileTree } from "cachedfiletree";
 import { ConfigContext, ServerConfigContext } from "config";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -33,7 +34,32 @@ import type {
 } from "backend/types";
 const { TAURI, appWindow, invoke, isMainWindowHidden } = await import(/* webpackChunkName: "taurishim" */"taurishim");
 
-export const queryClient = new QueryClient();
+export const queryClient = new QueryClient({
+    defaultOptions: {
+        queries: {
+            // A window in the tray or on the taskbar does not count as focused,
+            // and the library holds a retry back until it is: one failed
+            // request would leave the torrents as they were, or the connection
+            // shown as lost, until the window is opened. Without the retry the
+            // request fails right away and the next refresh starts a new one.
+            retry: (failureCount) => retriesRequest(failureCount, focusManager.isFocused()),
+        },
+    },
+});
+
+// A retry that was decided on while the window had the focus is still held
+// back when the window is closed in the second or two before it starts. Such
+// a request is given up, back to how things were before it, so that the next
+// refresh is a new request instead of a wait for the same one.
+queryClient.getQueryCache().subscribe((event) => {
+    if (event.type !== "updated" || event.action.type !== "pause") return;
+    // one that waits for the network goes on by itself when that is back
+    if (focusManager.isFocused() || !onlineManager.isOnline()) return;
+    const { query } = event;
+    setTimeout(() => {
+        if (query.state.fetchStatus === "paused") void query.cancel({ revert: true });
+    }, 0);
+});
 
 const TorrentKeys = {
     all: (server: string) => [server, "torrent"] as const,
@@ -381,6 +407,10 @@ export function useSession(enabled: boolean) {
     return useQuery({
         queryKey: SessionKeys.state(serverConfig.name, backend),
         refetchInterval: 1000 * serverConfig.intervals.session,
+        // in the tray as well: a session that failed there is otherwise only
+        // asked for again when the window is opened, and until then the
+        // connection counts as lost
+        refetchIntervalInBackground: true,
         staleTime: 1000 * 60,
         enabled,
         queryFn: useCallback(async () => {

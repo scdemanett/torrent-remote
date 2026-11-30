@@ -81,7 +81,7 @@
   },
   "productName": "Torrent Remote",
   "mainBinaryName": "torrent-remote",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "identifier": "io.github.scdemanett.torrentremote",
   "plugins": {
     "updater": {

@@ -3,7 +3,7 @@ import type { ServerConfig } from "config";
 import {
     byteRateToHumanReadableStr, bytesToHumanReadableStr, decodeMagnetLink, ensurePathDelimiter,
     fileSystemSafeName, mergeTrackerLists, pathMapFromServer, pathMapToServer, secondsToHumanReadableStr,
-    torrentContentPath,
+    retriesRequest, torrentContentPath,
 } from "trutil";
 
 describe("formatting", () => {
@@ -21,6 +21,18 @@ describe("formatting", () => {
         expect(secondsToHumanReadableStr(3661)).toBe("1hr 1min");
         expect(secondsToHumanReadableStr(90061)).toBe("1d 1hr");
         expect(secondsToHumanReadableStr(10 * 86400 + 3600)).toBe("10d");
+    });
+});
+
+describe("requests", () => {
+    it("tries a failed request again a few times while the window has the focus", () => {
+        expect(retriesRequest(0, true)).toBe(true);
+        expect(retriesRequest(2, true)).toBe(true);
+        expect(retriesRequest(3, true)).toBe(false);
+    });
+
+    it("does not try again out of focus, where the retry would wait for the window", () => {
+        expect(retriesRequest(0, false)).toBe(false);
     });
 });
 

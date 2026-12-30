@@ -198,6 +198,12 @@ Example steps for debian:
    An override survives package upgrades, unlike edits to the unit file itself.
 4. Restart the service with `sudo systemctl restart transmission-daemon`
 
+## Support the project
+
+Torrent Remote is free and open source. If it's useful to you, you can support its development
+through [GitHub Sponsors](https://github.com/sponsors/scdemanett) or
+[Ko-fi](https://ko-fi.com/multimediality).
+
 ## License
 Project is distributed under GNU Affero General Public License v3, see `LICENSE.txt` for details.
 

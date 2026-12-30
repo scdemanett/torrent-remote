@@ -21,11 +21,11 @@ import { execaSync } from "execa";
 import path from "path";
 import { readFile, writeFile, mkdir } from "fs/promises";
 import CssMinimizerPlugin from "css-minimizer-webpack-plugin";
-import HtmlWebpackPlugin from "html-webpack-plugin";
 import MiniCssExtractPlugin from "mini-css-extract-plugin";
 import CopyPlugin from "copy-webpack-plugin";
 import * as url from "url";
 import process from "process";
+import { HtmlPagePlugin } from "./webpack.html.mjs";
 
 export const __dirname = url.fileURLToPath(new URL(".", import.meta.url));
 
@@ -69,20 +69,19 @@ export default (mode) => ({
         createtorrent: "./src/createtorrent.tsx",
     },
     plugins: [
-        new HtmlWebpackPlugin({
-            title: "Torrent Remote",
+        new HtmlPagePlugin({
             template: "src/index.html",
-            excludeChunks: ["createtorrent"],
-            templateParameters: {
+            filename: "index.html",
+            entry: "main",
+            parameters: {
                 reactDevTools: mode === "production" ? "" : "<script src=\"http://localhost:8097\"></script>",
             },
         }),
-        new HtmlWebpackPlugin({
-            title: "Create torrent",
+        new HtmlPagePlugin({
             template: "src/index.html",
             filename: "createtorrent.html",
-            chunks: ["createtorrent"],
-            templateParameters: {
+            entry: "createtorrent",
+            parameters: {
                 reactDevTools: mode === "production" ? "" : "<script src=\"http://localhost:8097\"></script>",
             },
         }),

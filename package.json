@@ -42,7 +42,6 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "execa": "^10.2.1",
     "globals": "^17.14.0",
-    "html-webpack-plugin": "^5.6.8",
     "jsdom": "^31.0.1",
     "mini-css-extract-plugin": "^2.10.2",
     "postcss": "^8.5.33",
@@ -92,6 +91,11 @@
     "tailwindcss": "^4.3.3",
     "tw-animate-css": "^1.4.0",
     "ua-parser-js": "^2.0.10"
+  },
+  "overrides": {
+    "css-select": "^7.0.0",
+    "css-what": "^8.1.0",
+    "domutils": "^4.1.2"
   },
   "madge": {
     "webpackConfig": "./webpack.prod.js",

@@ -15,6 +15,7 @@ jobs:
     outputs:
       src: ${{ steps.changes.outputs.src }}
       srctauri: ${{ steps.changes.outputs.srctauri }}
+      web: ${{ steps.changes.outputs.web }}
     steps:
     - uses: actions/checkout@v7
     - uses: dorny/paths-filter@v4
@@ -25,6 +26,15 @@ jobs:
             - 'src/**'
           srctauri:
             - 'src-tauri/**'
+          web:
+            - 'src/**'
+            - 'package.json'
+            - 'package-lock.json'
+            - 'webpack.*.mjs'
+            - 'postcss.config.mjs'
+            - 'tsconfig.json'
+            - 'ci/check_pages.py'
+            - '.github/workflows/lint.yml'
 
   eslint:
     name: eslint
@@ -74,6 +84,23 @@ jobs:
           echo '{"gitVersion": "ci", "backendVersion": "ci", "buildDate": 0}' > src/build/version.json
       - run: npm run typecheck
       - run: npm test
+
+  webpack_build:
+    name: webpack build
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run webpack-prod
+      - run: python3 ci/check_pages.py dist
 
   cargo_test:
     name: cargo test
